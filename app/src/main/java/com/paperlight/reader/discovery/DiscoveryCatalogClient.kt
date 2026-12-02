@@ -760,6 +760,13 @@ object DiscoveryCatalogClient {
             htmlPopularUrl = findHtmlModeUrl(document, finalUrl, Regex("popular|hot|best[- ]?seller|trending|top[- ]rated", RegexOption.IGNORE_CASE)).orEmpty(),
             excludeNonCatalogRegions = true,
         )
+        if (novelPingLayout(finalUrl) != null) {
+            val uri = URI(finalUrl)
+            val origin = "${uri.scheme}://${uri.rawAuthority}"
+            if (config.htmlPopularUrl == "$origin/sort/hot") {
+                config = config.copy(htmlPopularUrl = "$origin/sort/popular")
+            }
+        }
         val chosen = best
         if (chosen != null) {
             val cards = chosen.second
