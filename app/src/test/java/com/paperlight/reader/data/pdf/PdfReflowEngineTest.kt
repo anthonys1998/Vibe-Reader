@@ -35,6 +35,81 @@ class PdfReflowEngineTest {
     @get:Rule val temporaryFolder = TemporaryFolder()
 
     @Test
+    fun hybridWordsRetainGeometryAndCheckpointedMarkup() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 1) { document, pages ->
+            drawLine(document, pages[0], "Hello hybrid world", 710f)
+        }
+        val engine = PdfReflowEngine(context)
+        val words = PDDocument.load(input).use { engine.extractHybridWords(it, 1) }
+        assertEquals(listOf("Hello", "hybrid", "world"), words.map { it.text })
+        assertTrue(words.zipWithNext().all { (a, b) -> a.x < b.x })
+        val directory = File(temporaryFolder.root, "hybrid-checkpoint")
+        val store = PdfEpubCheckpointStore(directory, "a".repeat(64), "Hybrid", 1)
+        val image = File(directory, "image.tmp").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        store.commitPage(PdfPageRecord(1, 612f, 792f, words, false, true), image)
+        val resumed = PdfEpubCheckpointStore(directory, "a".repeat(64), "Hybrid", 1).readPage(1)
+        val html = engine.hybridPageHtml(resumed, 1)
+        assertTrue(html.contains("class=\"pdf-hybrid-page\" data-width=\"612\" data-height=\"792\""))
+        assertTrue(html.contains("page-1.jpg"))
+        assertTrue(html.contains("color:transparent"))
+        assertTrue(html.indexOf(">Hello</span>") < html.indexOf(">hybrid</span>"))
+        assertTrue(html.contains("</span> <span"))
+        assertTrue(html.contains("width:612px;height:792px"))
+        val blank = engine.hybridPageHtml(resumed.copy(lines = emptyList()), 1)
+        assertTrue(blank.contains("page-1.jpg"))
+        assertTrue(!blank.contains("<span"))
+    }
+
+    @Test
+    fun hybridConversionResumesAndPackagesEveryPageWithSearchableWords() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 2) { document, pages ->
+            drawLine(document, pages[0], "First searchable page", 710f)
+            drawLine(document, pages[1], "Second searchable page", 710f)
+            // An empty user password exercises the PDFBox renderer under Robolectric,
+            // whose platform PdfRenderer cannot detach Android file descriptors on the JVM.
+            document.protect(StandardProtectionPolicy("owner-password", "", AccessPermission()).apply {
+                encryptionKeyLength = 128
+            })
+        }
+        val engine = PdfReflowEngine(context)
+        val output = File(temporaryFolder.root, "hybrid.epub")
+        val checkpoints = File(temporaryFolder.root, "hybrid-resume")
+        var savedFirstPage = false
+        val paused = engine.convert(input, output, "Hybrid fixture", "Hybrid", checkpoints,
+            { if (savedFirstPage) PdfConversionStop.Pause else null },
+            { stage, completed, _ ->
+                if (stage == PdfConversionStage.Extracting && completed == 1) savedFirstPage = true
+            })
+        assertTrue(paused is PdfConversionResult.Paused)
+        val result = engine.convert(input, output, "Hybrid fixture", "Hybrid", checkpoints, { null }, { _, _, _ -> })
+        assertTrue(result is PdfConversionResult.Completed)
+        assertTrue((result as PdfConversionResult.Completed).fallbackPageNumbers.isEmpty())
+        ZipFile(output).use { zip ->
+            fun content(path: String) = zip.getInputStream(zip.getEntry(path)).bufferedReader().use { it.readText() }
+            val opf = content("EPUB/book.opf")
+            assertTrue(opf.contains("<meta property=\"rendition:layout\">pre-paginated</meta>"))
+            val nav = content("EPUB/nav.xhtml")
+            assertTrue(nav.contains("chapter-0001.xhtml"))
+            assertTrue(nav.contains("chapter-0002.xhtml"))
+            listOf("First", "Second").forEachIndexed { index, firstWord ->
+                val number = index + 1
+                assertTrue(zip.getEntry("EPUB/page-$number.jpg") != null)
+                val chapter = content("EPUB/chapter-${number.toString().padStart(4, '0')}.xhtml")
+                assertTrue(chapter.contains("class=\"pdf-hybrid-page\""))
+                assertTrue(chapter.contains("src=\"page-$number.jpg\""))
+                assertTrue(chapter.contains(">$firstWord</span>"))
+                assertTrue(chapter.contains(">searchable</span>"))
+                assertTrue(chapter.contains("color:transparent"))
+                DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(chapter.byteInputStream())
+            }
+        }
+    }
+
+    @Test
     fun reflowsAcrossPageBoundaryWithoutDuplicateWordsAndWritesWorkingNav() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)

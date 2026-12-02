@@ -253,6 +253,7 @@ private fun displayPdfStatus(status: String): String = status.lowercase().replac
 private fun displayPdfMode(mode: String): String = when (mode) {
     PdfEpubMode.Text.name, "REFLOW" -> "Reflow + OCR"
     PdfEpubMode.Images.name, "IMAGES" -> "Original pages"
+    PdfEpubMode.Hybrid.name -> "Hybrid"
     else -> mode
 }
 

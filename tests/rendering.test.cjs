@@ -58,5 +58,24 @@ for(const [k,v] of Object.entries({fontScale:1,scrollMode:false,widthPx:360,heig
  await imagePage(true,'missing-page.png');
  assert.equal(await page.locator('.paperlight-missing-image').count(),1);
  assert.deepEqual(errors,[]);
+ // Hybrid pages retain image/text alignment through search, themes, typography, and resize.
+ await page.setViewportSize({width:360,height:720});
+ await page.setContent(`<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="paperlight-pre-paginated" content="true"></head><body><div class="pdf-hybrid-page" data-width="400" data-height="800" style="position:relative;width:400px;height:800px"><img src="${image}" style="width:100%;height:100%"><span style="position:absolute;left:10%;top:20%;width:20%;height:4%;font-size:24px;color:transparent">Hello</span> <span style="position:absolute;left:31%;top:20%;width:20%;height:4%;font-size:24px;color:transparent">world</span></div></body></html>`);
+ await page.evaluate(()=>{window.Paperlight={onPage(){},onReaderTap(){},onChapterTurn(){},onSelection(){},onSearchMiss(){throw Error('search missed')}}});
+ await page.evaluate(script);await page.waitForTimeout(100);
+ async function hybridGeometry(){return page.evaluate(()=>{const w=document.querySelector('.pdf-hybrid-page').getBoundingClientRect(),i=document.querySelector('.pdf-hybrid-page img').getBoundingClientRect(),t=document.querySelector('.pdf-hybrid-page span').getBoundingClientRect();return {wrapper:[w.width,w.height],image:[i.width,i.height],relative:[(t.left-w.left)/w.width,(t.top-w.top)/w.height],color:getComputedStyle(document.querySelector('.pdf-hybrid-page span')).color};});}
+ const before=await hybridGeometry();assert.deepEqual(before.wrapper,before.image);assert.ok(Math.abs(before.relative[0]-.1)<.002&&Math.abs(before.relative[1]-.2)<.002);
+ await page.evaluate(()=>paperlightFind('Hello world',0));
+ assert.equal(await page.evaluate(()=>CSS.highlights.get('paperlight-search').size),1);
+ const highlightRect=await page.evaluate(()=>{const r=[...CSS.highlights.get('paperlight-search')][0].getBoundingClientRect(),s=document.querySelector('.pdf-hybrid-page span').getBoundingClientRect();return [r.width,r.height,Math.abs(r.left-s.left),Math.abs(r.top-s.top)];});
+ assert.ok(highlightRect[0]>0&&highlightRect[1]>0&&highlightRect[2]<2&&highlightRect[3]<30);
+ await page.evaluate(()=>{paperlightTheme('dark');paperlightSetAppearance({size:1.5,lineHeight:2,margins:30,font:'sans-serif',alignment:'center',texture:'linen'});});
+ assert.equal((await hybridGeometry()).color,'rgba(0, 0, 0, 0)');
+ await page.setViewportSize({width:720,height:360});await page.waitForTimeout(150);
+ const after=await hybridGeometry();assert.deepEqual(after.wrapper,after.image);assert.ok(Math.abs(after.relative[0]-.1)<.002&&Math.abs(after.relative[1]-.2)<.002);assert.ok(after.wrapper[1]<=360);
+ assert.equal(await page.evaluate(()=>CSS.highlights.get('paperlight-search').size),1);
+ await page.evaluate(()=>paperlightSetScroll(true));await page.waitForTimeout(100);
+ assert.ok(await page.evaluate(()=>{const r=document.querySelector('.pdf-hybrid-page').getBoundingClientRect();return Math.abs((r.top+r.bottom)/2-innerHeight/2)<2;}));
+ assert.deepEqual(errors,[]);
  await browser.close();console.log('PASS: Chromium reader interactions and fixed-layout image pages.');
 })().catch(e=>{console.error(e);process.exit(1)});

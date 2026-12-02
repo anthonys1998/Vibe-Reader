@@ -254,7 +254,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
             val job = requireNotNull(dao.pdfConversionJobById(jobId)) { "This PDF conversion job no longer exists." }
             require(job.inputHash == inputHash) { "The PDF conversion input changed while it was running." }
             val warning = fallbackPageNumbers.distinct().sorted().takeIf {
-                it.isNotEmpty() && job.mode !in setOf(PdfEpubMode.Images.name, "IMAGES")
+                it.isNotEmpty() && job.mode !in setOf(PdfEpubMode.Images.name, "IMAGES", PdfEpubMode.Hybrid.name)
             }?.let { pages ->
                 val shown = pages.take(20).joinToString(", ")
                 "Pages kept as images because text order was uncertain: $shown${if (pages.size > 20) ", and ${pages.size - 20} more" else ""}."

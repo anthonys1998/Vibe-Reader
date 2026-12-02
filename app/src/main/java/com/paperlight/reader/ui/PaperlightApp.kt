@@ -978,10 +978,17 @@ private fun PaperlightAppContent(
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                     }
-                    listOf(PdfEpubMode.Images, PdfEpubMode.Text).forEach { mode ->
-                        val label = if (mode == PdfEpubMode.Text) "Reflowable text + OCR" else "Original pages (recommended)"
-                        val detail = if (mode == PdfEpubMode.Text) "Extracts selectable text and OCRs scanned pages. Complex layouts may still read out of order."
-                            else "Keeps every PDF page, including contents, as one EPUB page. Text is not selectable."
+                    listOf(PdfEpubMode.Images, PdfEpubMode.Hybrid, PdfEpubMode.Text).forEach { mode ->
+                        val label = when (mode) {
+                            PdfEpubMode.Text -> "Reflowable text + OCR"
+                            PdfEpubMode.Hybrid -> "Hybrid"
+                            PdfEpubMode.Images -> "Original pages (recommended)"
+                        }
+                        val detail = when (mode) {
+                            PdfEpubMode.Text -> "Extracts selectable text and OCRs scanned pages. Complex layouts may still read out of order."
+                            PdfEpubMode.Hybrid -> "Keeps the original pages with searchable, selectable text."
+                            PdfEpubMode.Images -> "Keeps every PDF page, including contents, as one EPUB page. Text is not selectable."
+                        }
                         Row(
                             Modifier.fillMaxWidth().clickable { pdfConversionMode = mode }.padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,

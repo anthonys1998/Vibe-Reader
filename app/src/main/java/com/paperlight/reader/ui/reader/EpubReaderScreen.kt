@@ -150,6 +150,9 @@ fun EpubReaderScreen(
     var chapterIndex by remember(book.id) { mutableIntStateOf(0) }
     var page by remember(book.id) { mutableIntStateOf(0) }
     var pageCount by remember(book.id) { mutableIntStateOf(1) }
+    var reportedScrollMode by remember(book.id) { mutableStateOf<Boolean?>(null) }
+    var atChapterStart by remember(book.id) { mutableStateOf(false) }
+    var atChapterEnd by remember(book.id) { mutableStateOf(false) }
     var initialChapterFraction by remember(book.id) { mutableFloatStateOf(0f) }
     var isRestoringPosition by remember(book.id) { mutableStateOf(true) }
     var themeMode by remember { mutableIntStateOf(preferences.getInt("lightDarkPalette", if (preferences.getInt("palette", 0) == 2) 1 else 0).coerceIn(0, 1)) }
@@ -421,13 +424,16 @@ fun EpubReaderScreen(
                                     }
                                 }
 
-                                @JavascriptInterface fun onPage(current: Int, total: Int, offset: Float, sourceChapter: Int, scrolling: Boolean) {
+                                @JavascriptInterface fun onPage(current: Int, total: Int, offset: Float, sourceChapter: Int, scrolling: Boolean, atStart: Boolean, atEnd: Boolean) {
                                     mainView.post {
                                         if (sourceChapter != chapterIndex || scrolling != scrollMode) return@post
                                         page = current.coerceAtLeast(0)
                                         pageCount = total.coerceAtLeast(1)
                                         fraction = offset.coerceIn(0f, 1f)
                                         reportedChapter = sourceChapter
+                                        reportedScrollMode = scrolling
+                                        atChapterStart = atStart
+                                        atChapterEnd = atEnd
                                         if (chapterSnapshot != null && !snapshotReady) {
                                             webView?.postVisualStateCallback(sourceChapter.toLong(), object : WebView.VisualStateCallback() {
                                                 override fun onComplete(requestId: Long) {
@@ -567,7 +573,7 @@ fun EpubReaderScreen(
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Box {
                             IconButton(onClick = { toolMenu = true }) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "Reader settings")
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More reader options")
                             }
                             DropdownMenu(expanded = toolMenu, onDismissRequest = { toolMenu = false }) {
                                 DropdownMenuItem(text = { Text("Reader settings") },
@@ -582,8 +588,9 @@ fun EpubReaderScreen(
                     color = palette.panel, contentColor = foreground) {
                     Column(Modifier.navigationBarsPadding().padding(horizontal = 8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { viewNext(webView, -1) }) {
-                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous")
+                            IconButton(onClick = { viewNext(webView, -1) }, enabled = !(reportedChapter == chapterIndex &&
+                                reportedScrollMode == scrollMode && chapterIndex == 0 && atChapterStart)) {
+                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous page or chapter")
                             }
                             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(chapterTitles[chapterIndex], style = MaterialTheme.typography.labelLarge,
@@ -592,8 +599,9 @@ fun EpubReaderScreen(
                                     "${page + 1} / $pageCount  ·  " else ""
                                 Text("$position${(displayProgress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
                             }
-                            IconButton(onClick = { viewNext(webView, 1) }) {
-                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next")
+                            IconButton(onClick = { viewNext(webView, 1) }, enabled = !(reportedChapter == chapterIndex &&
+                                reportedScrollMode == scrollMode && chapterIndex == publication.chapters.lastIndex && atChapterEnd)) {
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next page or chapter")
                             }
                         }
                         LinearProgressIndicator(progress = { displayProgress }, modifier = Modifier.fillMaxWidth().height(2.dp),
@@ -1146,7 +1154,8 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  const coverMedia=content.querySelector?.('img,svg');
  const contentText=content.textContent||'';
  const imageOnly=coverMedia&&!contentText.trim()&&content.querySelectorAll('img,svg').length===1;
- const fullCanvas=imageOnly&&coverMedia.localName==='img'&&!!document.querySelector('meta[name="paperlight-pre-paginated"][content="true"]');
+ const hybridPage=content.querySelector?.('.pdf-hybrid-page[data-width][data-height]');
+ const fullCanvas=(!!hybridPage||(imageOnly&&coverMedia.localName==='img'))&&!!document.querySelector('meta[name="paperlight-pre-paginated"][content="true"]');
  if(fullCanvas){
    // Publisher canvas dimensions otherwise enlarge the mobile layout viewport.
    for(const element of [document.documentElement,document.body]){
@@ -1159,7 +1168,8 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  const lightweightCurl=content.getElementsByTagName('*').length>=900
    ||contentText.length>=80000
    ||content.querySelectorAll('img,svg,video').length>=24;
- if(coverMedia&&(document.querySelector?.('meta[name="calibre:cover"]')||imageOnly)){
+ if(hybridPage) content.classList.add('paperlight-hybrid');
+ if(!hybridPage&&coverMedia&&(document.querySelector?.('meta[name="calibre:cover"]')||imageOnly)){
    content.classList.add('paperlight-cover');
    coverMedia.classList.add('paperlight-cover-media');
    if(coverMedia.localName==='img'){
@@ -1198,6 +1208,15 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      : type.texture==='grain'
        ? `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Cpath fill='%23808080' opacity='.10' filter='url(%23n)' d='M0 0h160v160H0z'/%3E%3C/svg%3E")`
        : 'none';
+   if(hybridPage){
+     const sourceWidth=Number(hybridPage.dataset.width),sourceHeight=Number(hybridPage.dataset.height);
+     if(sourceWidth>0&&sourceHeight>0){
+       const scale=Math.min(contentWidth/sourceWidth,contentHeight/sourceHeight);
+       hybridPage.style.setProperty('width',sourceWidth+'px','important');
+       hybridPage.style.setProperty('height',sourceHeight+'px','important');
+       hybridPage.style.setProperty('zoom',String(scale),'important');
+     }
+   }
    const alignment=type.alignment==='original'?'':`text-align:${'$'}{type.alignment}!important;`;
    layout.textContent=`
      html > body{margin:0!important;padding:0!important;display:block!important;}
@@ -1235,6 +1254,10 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      .paperlight-content img.paperlight-cover-media{width:auto!important;height:auto!important;object-fit:contain!important;}
      ${'$'}{fullCanvas?`.paperlight-content img.paperlight-cover-media{width:100%!important;height:100%!important;}`:''}
      .paperlight-content svg.paperlight-cover-media{width:100%!important;height:${'$'}{contentHeight}px!important;}
+     .paperlight-content.paperlight-hybrid{display:flex!important;align-items:center!important;justify-content:center!important;height:${'$'}{contentHeight}px!important;columns:auto!important;}
+     .paperlight-content .pdf-hybrid-page{margin:auto!important;break-inside:avoid!important;flex:none!important;}
+     .paperlight-content .pdf-hybrid-page img{width:100%!important;height:100%!important;max-height:none!important;object-fit:fill!important;}
+     .paperlight-content .pdf-hybrid-page span{color:transparent!important;background:transparent!important;line-height:1!important;letter-spacing:normal!important;}
      .paperlight-content pre{white-space:pre-wrap!important;}
      .paperlight-content table{max-width:100%!important;overflow-wrap:anywhere!important;}
      .paperlight-content img,.paperlight-content svg,.paperlight-content video{
@@ -1271,7 +1294,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  function moveTo(offset,behavior){
    viewport.scrollTo({left:scrolling?0:offset,top:scrolling?offset:0,behavior});
  }
- function report(){if(turning||drag) return; drawNoteMarkers(); Paperlight.onPage(page(),total(),fraction(),$chapterIndex,scrolling);}
+ function report(){if(turning||drag) return; drawNoteMarkers(); Paperlight.onPage(page(),total(),fraction(),$chapterIndex,scrolling,scrolling?position()<=1:page()===0,scrolling?position()>=maxOffset()-1:page()===total()-1);}
  function restore(progress){
    currentPage=Math.max(0,Math.min(total()-1,Math.round(progress*(total()-1))));
    moveTo(scrolling?progress*maxOffset():currentPage*step(),'instant');

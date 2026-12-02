@@ -69,7 +69,7 @@ internal class PdfReflowEngine(private val context: Context) {
     ): PdfConversionResult = withContext(Dispatchers.IO) {
         require(inputSnapshot.isFile && inputSnapshot.length() > 0L) { "The PDF snapshot is missing or empty." }
         require(inputSnapshot.length() <= MAX_SOURCE_BYTES) { "This PDF is larger than the supported 256 MiB snapshot limit." }
-        require(mode == "Text" || mode == "Images") { "Unsupported PDF conversion mode." }
+        require(mode == "Text" || mode == "Images" || mode == "Hybrid") { "Unsupported PDF conversion mode." }
         val inputHash = sha256Pdf(inputSnapshot)
         currentCoroutineContext().ensureActive()
         onCheckpointProgress(PdfConversionStage.SnapshotValidation, 0, 0)
@@ -117,12 +117,12 @@ internal class PdfReflowEngine(private val context: Context) {
                             val rotated = page.rotation % 180 != 0
                             val width = (if (rotated) crop.height else crop.width).coerceAtLeast(1f)
                             val height = (if (rotated) crop.width else crop.height).coerceAtLeast(1f)
-                            var lines = if (mode == "Text") extractPage(document, number) else emptyList()
+                            var lines = when (mode) { "Text" -> extractPage(document, number); "Hybrid" -> if (page.rotation % 360 == 0) extractHybridWords(document, number) else emptyList(); else -> emptyList() }
                             var usedOcr = false
-                            if (mode == "Text" && lines.sumOf { it.text.length } < MIN_TEXT_CHARS) {
+                            if ((mode == "Text" && lines.sumOf { it.text.length } < MIN_TEXT_CHARS) || (mode == "Hybrid" && lines.isEmpty())) {
                                 val recognized = try {
                                     val activeRecognizer = recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also { recognizer = it }
-                                    recognizePage(renderer(), number, width, height, activeRecognizer)
+                                    recognizePage(renderer(), number, width, height, activeRecognizer, mode == "Hybrid")
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (_: Exception) {
@@ -135,7 +135,7 @@ internal class PdfReflowEngine(private val context: Context) {
                             }
                             val multiColumn = mode == "Text" && PdfReflowRules.looksMultiColumn(lines, width)
                             val hasRasterImages = mode == "Text" && !usedOcr && lines.sumOf { it.text.length } >= MIN_TEXT_CHARS && hasRasterImage(page)
-                            val needsImage = mode == "Images" || lines.isEmpty() || multiColumn || hasRasterImages
+                            val needsImage = mode == "Images" || mode == "Hybrid" || lines.isEmpty() || multiColumn || hasRasterImages
                             currentCoroutineContext().ensureActive()
                             val tempImage = if (needsImage) renderPageToTemp(renderer(), number, checkpointDirectory) else null
                             try {
@@ -168,7 +168,7 @@ internal class PdfReflowEngine(private val context: Context) {
 
             val repeatedEdges = PdfReflowRules.repeatedEdgeKeys((1..totalPages).asSequence().map(checkpoint::readPage))
             val pageHeadings = findPageHeadings(checkpoint, totalPages, repeatedEdges, mode)
-            val fallbackPages = (1..totalPages).filter { checkpoint.readPage(it).imageFallback }
+            val fallbackPages = if (mode == "Hybrid") emptyList() else (1..totalPages).filter { checkpoint.readPage(it).imageFallback }
             writeDiagnostics(checkpointDirectory, fallbackPages, repeatedEdges.size)
             onCheckpointProgress(PdfConversionStage.Reflow, totalPages, totalPages)
             requestedStop(shouldStop)?.let { return@withContext stopResult(it, inputHash) }
@@ -273,9 +273,52 @@ internal class PdfReflowEngine(private val context: Context) {
             startPage = number
             endPage = number
         }
-        stripper.writeText(document, java.io.Writer.nullWriter())
+        stripper.writeText(document, java.io.StringWriter())
         stripper.flushLine()
         return lines.sortedWith(compareBy<PdfTextLine> { it.y }.thenBy { it.x })
+    }
+
+    internal fun extractHybridWords(document: PDDocument, number: Int): List<PdfTextLine> {
+        val words = mutableListOf<PdfTextLine>()
+        val stripper = object : PDFTextStripper() {
+            override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
+                var cursor = 0
+                val positions = textPositions.mapNotNull { position ->
+                    val glyph = position.unicode ?: return@mapNotNull null
+                    val index = text.indexOf(glyph, cursor)
+                    if (index < 0) return@mapNotNull null
+                    cursor = index + glyph.length
+                    Triple(index, cursor, position)
+                }
+                Regex("\\S+").findAll(text).forEach { match ->
+                    val glyphs = positions.filter { it.first < match.range.last + 1 && it.second > match.range.first }.map { it.third }
+                    if (glyphs.isNotEmpty()) {
+                        require(words.size < PdfEpubCheckpointStore.MAX_LINES_PER_PAGE) { "PDF page $number contains too many words." }
+                        val x = glyphs.minOf { it.xDirAdj }
+                        val top = glyphs.minOf { it.yDirAdj - it.heightDir }
+                        words += PdfTextLine(match.value.take(PdfEpubCheckpointStore.MAX_LINE_CHARS), x, top,
+                            glyphs.maxOf { it.xDirAdj + it.widthDirAdj } - x,
+                            glyphs.maxOf { it.yDirAdj } - top)
+                    }
+                }
+            }
+        }.apply { setSortByPosition(true); startPage = number; endPage = number }
+        stripper.writeText(document, java.io.StringWriter())
+        return words
+    }
+
+    internal fun hybridPageHtml(page: PdfPageRecord, number: Int): String {
+        val width = page.width.roundToInt().coerceAtLeast(1)
+        val height = page.height.roundToInt().coerceAtLeast(1)
+        fun percent(value: Float, total: Float): String = java.lang.String.format(java.util.Locale.US, "%.4f", value / total * 100f)
+        return buildString {
+            append("<div class=\"pdf-hybrid-page\" data-width=\"$width\" data-height=\"$height\" style=\"position:relative;width:${width}px;height:${height}px;overflow:hidden;\">")
+            append("<img src=\"page-$number.jpg\" alt=\"PDF page $number\" style=\"display:block;width:100%;height:100%;\"/>")
+            page.lines.forEach { word ->
+                append("<span style=\"position:absolute;left:${percent(word.x, page.width)}%;top:${percent(word.y, page.height)}%;width:${percent(word.width, page.width)}%;height:${percent(word.fontSize, page.height)}%;font-size:${word.fontSize.coerceAtLeast(1f)}px;line-height:1;color:transparent;white-space:pre;overflow:hidden;\">${xml(word.text)}</span> ")
+            }
+            append("</div>")
+        }
     }
 
     private suspend fun recognizePage(
@@ -284,6 +327,7 @@ internal class PdfReflowEngine(private val context: Context) {
         pageWidth: Float,
         pageHeight: Float,
         recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        words: Boolean = false,
     ): List<PdfTextLine> {
         currentCoroutineContext().ensureActive()
         val bitmap = renderer.render(number, MAX_OCR_WIDTH, MAX_OCR_HEIGHT)
@@ -295,6 +339,14 @@ internal class PdfReflowEngine(private val context: Context) {
             val result = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)))
             val xRatio = pageWidth / bitmap.width.toFloat()
             val yRatio = pageHeight / bitmap.height.toFloat()
+            if (words) return result.textBlocks.flatMapIndexed { blockIndex, block ->
+                block.lines.flatMap { line -> line.elements.mapNotNull { element ->
+                    val box = element.boundingBox ?: return@mapNotNull null
+                    val text = element.text.trim().take(PdfEpubCheckpointStore.MAX_LINE_CHARS)
+                    if (text.isBlank()) null else PdfTextLine(text, box.left * xRatio, box.top * yRatio,
+                        box.width() * xRatio, box.height() * yRatio, ocrBlock = blockIndex)
+                } }
+            }
             return result.textBlocks.flatMapIndexed { blockIndex, block -> block.lines.mapNotNull { line ->
                 val box = line.boundingBox ?: return@mapNotNull null
                 val text = line.text.trim().take(PdfEpubCheckpointStore.MAX_LINE_CHARS)
@@ -312,7 +364,7 @@ internal class PdfReflowEngine(private val context: Context) {
         repeatedEdges: Set<String>,
         mode: String,
     ): Map<Int, Heading> {
-        if (mode == "Images") return emptyMap()
+        if (mode == "Images" || mode == "Hybrid") return emptyMap()
         val headings = mutableMapOf<Int, Heading>()
         for (number in 1..totalPages) {
             val page = checkpoint.readPage(number)
@@ -344,6 +396,7 @@ internal class PdfReflowEngine(private val context: Context) {
         output: File,
         shouldStop: suspend () -> PdfConversionStop?,
     ): PdfConversionStop {
+        val fixedLayout = mode == "Images" || mode == "Hybrid"
         val parent = output.absoluteFile.parentFile ?: error("Could not create the EPUB output directory.")
         if (!parent.exists() && !parent.mkdirs()) error("Could not create the EPUB output directory.")
         if (output.exists() && !output.delete()) error("Could not replace the previous EPUB output.")
@@ -424,9 +477,9 @@ internal class PdfReflowEngine(private val context: Context) {
                         val section = EpubSection(sections.size + 1, sectionTitle)
                         sections += section
                         activeSection = section
-                        val viewport = if (mode == "Images") "<meta name=\"viewport\" content=\"width=${page.width.roundToInt().coerceAtLeast(1)},height=${page.height.roundToInt().coerceAtLeast(1)}\"/>" else ""
-                        val body = if (mode == "Images") "<body style=\"margin:0;padding:0;width:${page.width.roundToInt().coerceAtLeast(1)}px;height:${page.height.roundToInt().coerceAtLeast(1)}px;overflow:hidden;\">" else "<body><h1>${xml(sectionTitle)}</h1>"
-                        val htmlStyle = if (mode == "Images") " style=\"margin:0;padding:0;width:${page.width.roundToInt().coerceAtLeast(1)}px;height:${page.height.roundToInt().coerceAtLeast(1)}px;\"" else ""
+                        val viewport = if (fixedLayout) "<meta name=\"viewport\" content=\"width=${page.width.roundToInt().coerceAtLeast(1)},height=${page.height.roundToInt().coerceAtLeast(1)}\"/>" else ""
+                        val body = if (fixedLayout) "<body style=\"margin:0;padding:0;width:${page.width.roundToInt().coerceAtLeast(1)}px;height:${page.height.roundToInt().coerceAtLeast(1)}px;overflow:hidden;\">" else "<body><h1>${xml(sectionTitle)}</h1>"
+                        val htmlStyle = if (fixedLayout) " style=\"margin:0;padding:0;width:${page.width.roundToInt().coerceAtLeast(1)}px;height:${page.height.roundToInt().coerceAtLeast(1)}px;\"" else ""
                         val html = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"${xml(language)}\"$htmlStyle><head><title>${xml(sectionTitle)}</title><meta charset=\"UTF-8\"/>$viewport</head>$body"
                         zip.putNextEntry(ZipEntry(section.path))
                         zip.write(html.toByteArray(Charsets.UTF_8))
@@ -437,9 +490,9 @@ internal class PdfReflowEngine(private val context: Context) {
                         val record = checkpoint.readPage(pageNumber)
                         val explicitTitle = outlineByPage[pageNumber]?.firstOrNull()?.title?.takeIf(String::isNotBlank)
                         val heading = pageHeadings[pageNumber]
-                        val startsSection = mode == "Images" || explicitTitle != null || heading != null
+                        val startsSection = fixedLayout || explicitTitle != null || heading != null
                         if (activeSection == null || startsSection) {
-                            val sectionTitle = explicitTitle ?: heading?.text ?: if (mode == "Images") "Page $pageNumber" else title.ifBlank { "Document" }
+                            val sectionTitle = explicitTitle ?: heading?.text ?: if (fixedLayout) "Page $pageNumber" else title.ifBlank { "Document" }
                             startSection(sectionTitle, record)
                             activeSection?.startPage = pageNumber
                         }
@@ -448,7 +501,7 @@ internal class PdfReflowEngine(private val context: Context) {
                             writePageAnchor(pageNumber)
                             pageAnchorWritten = true
                             if (record.imageFile != null) {
-                                val imageHtml = if (mode == "Images") "<img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber\" style=\"display:block;width:100%;height:100%;object-fit:contain;\"/>" else "<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>"
+                                val imageHtml = if (mode == "Hybrid") hybridPageHtml(record, pageNumber) else if (mode == "Images") "<img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber\" style=\"display:block;width:100%;height:100%;object-fit:contain;\"/>" else "<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>"
                                 zip.write(imageHtml.toByteArray(Charsets.UTF_8))
                             } else {
                                 zip.write("<p>Page $pageNumber could not be reflowed.</p>".toByteArray(Charsets.UTF_8))
@@ -496,7 +549,7 @@ internal class PdfReflowEngine(private val context: Context) {
                     val spine = sections.joinToString("") { "<itemref idref=\"chapter${it.number}\"/>" }
                     val creator = if (author.isBlank()) "" else "<dc:creator>${xml(author)}</dc:creator>"
                     val modified = Instant.now().truncatedTo(ChronoUnit.SECONDS)
-                    val rendition = if (mode == "Images") "<meta property=\"rendition:layout\">pre-paginated</meta><meta property=\"rendition:spread\">none</meta>" else ""
+                    val rendition = if (fixedLayout) "<meta property=\"rendition:layout\">pre-paginated</meta><meta property=\"rendition:spread\">none</meta>" else ""
                     zip.writeXml(
                         "EPUB/book.opf",
                         "<package xmlns=\"http://www.idpf.org/2007/opf\" prefix=\"rendition: http://www.idpf.org/vocab/rendition/#\" version=\"3.0\" unique-identifier=\"book-id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"book-id\">urn:uuid:${UUID.randomUUID()}</dc:identifier><dc:title>${xml(title)}</dc:title><dc:language>${xml(language)}</dc:language>$creator<meta property=\"dcterms:modified\">$modified</meta>$rendition</metadata><manifest>$items</manifest><spine>$spine</spine></package>",

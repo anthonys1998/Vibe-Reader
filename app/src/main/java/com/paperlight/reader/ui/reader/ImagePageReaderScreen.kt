@@ -63,6 +63,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.paperlight.reader.data.BookEntity
 import com.paperlight.reader.data.RenderedPage
@@ -194,7 +196,7 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
     }
     ReaderTheme(ReaderPalette(palette.paper, palette.ink, palette.panel, palette.accent), dark && !eInkMode) {
     Box(Modifier.fillMaxSize().background(palette.paper)) {
-        Box(Modifier.fillMaxSize().padding(bottom = 24.dp).clipToBounds()
+        Box(Modifier.fillMaxSize().padding(bottom = 48.dp).clipToBounds()
             .pointerInput(singleTap) {
                 detectTapGestures(onTap = { if (singleTap) barsVisible = !barsVisible },
                     onDoubleTap = { if (!singleTap) barsVisible = !barsVisible })
@@ -392,16 +394,16 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
             Row(Modifier.fillMaxWidth().background(palette.panel).padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(enabled = ready && requested > 0, onClick = { goTo(requested - 1) }) {
-                    Icon(Icons.Rounded.ChevronLeft, "Previous page", tint = palette.ink)
+                    Icon(Icons.Rounded.ChevronLeft, "Previous page", tint = palette.ink.copy(alpha = if (ready && requested > 0) 1f else .38f))
                 }
-                Column(Modifier.clickable { thumbnailsVisible = true }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "Browse pages") { thumbnailsVisible = true }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Text("${(scrubPage?.toInt() ?: requested) + 1} / ${current.count}", color = palette.ink,
                         style = MaterialTheme.typography.labelLarge)
                     Text("${(position * 100).toInt()}%", color = palette.ink,
                         style = MaterialTheme.typography.labelSmall)
                 }
                 IconButton(enabled = ready && requested + 1 < current.count, onClick = { goTo(requested + 1) }) {
-                    Icon(Icons.Rounded.ChevronRight, "Next page", tint = palette.ink)
+                    Icon(Icons.Rounded.ChevronRight, "Next page", tint = palette.ink.copy(alpha = if (ready && requested + 1 < current.count) 1f else .38f))
                 }
             }
         }
@@ -414,7 +416,8 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
             IconButton(onClick = { thumbnailsVisible = true }) { Icon(Icons.Rounded.GridView, "Browse pages") }
             IconButton(onClick = { notesVisible = true }) { Icon(Icons.Rounded.Notes, "Notes and bookmarks") }
             IconButton(enabled = ready, onClick = { toggleBookmark() }) {
-                Icon(if (bookmarks.any { it.chapter == (if (continuous) scrollState.firstVisibleItemIndex else page?.index) }) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, "Toggle bookmark")
+                val bookmarked = bookmarks.any { it.chapter == (if (continuous) scrollState.firstVisibleItemIndex else page?.index) }
+                Icon(if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, if (bookmarked) "Remove bookmark" else "Bookmark page")
             }
             if (!(book.format == "PDF" && continuous)) {
                 IconButton(onClick = { fitWidth = !fitWidth; zoom = 1f; pan = Offset.Zero; preferences.edit().putBoolean("imageFitWidth", fitWidth).apply() }) {
@@ -426,12 +429,15 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
             }
         }
         }
-        if (!barsVisible) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(palette.paper).padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween) {
+        if (!barsVisible) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(palette.paper)
+            .clickable(onClickLabel = "Show reading controls") { barsVisible = true }
+            .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(page?.let { "${(if (continuous) scrollState.firstVisibleItemIndex else it.index) + 1} / ${it.count}" }.orEmpty(), style = MaterialTheme.typography.labelSmall, color = palette.ink)
             val currentIndex = if (continuous) scrollState.firstVisibleItemIndex else page?.index
-            if (annotations.any { it.chapter == currentIndex }) Icon(Icons.Rounded.Notes,
-                "Open notes on this page", Modifier.size(18.dp).clickable { notesVisible = true }, tint = palette.accent)
+            if (annotations.any { it.chapter == currentIndex }) IconButton(onClick = { notesVisible = true }) {
+                Icon(Icons.Rounded.Notes, "Open notes on this page", tint = palette.accent)
+            }
             Text("${(position * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = palette.ink)
         }
     }
@@ -487,7 +493,10 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
                 }
                 if (!eInkMode) TexturePicker(texture, palette.paper, palette.ink) { texture = it; preferences.edit().putString("texture", it).apply() }
                 OutlinedTextField(value = pageInput, onValueChange = { pageInput = it.filter(Char::isDigit).take(6) },
-                    label = { Text("Go to page") }, singleLine = true)
+                    label = { Text("Go to page") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = { Text("Enter a page from 1 to ${page?.count ?: 0}") },
+                    isError = pageInput.isNotEmpty() && pageInput.toIntOrNull()?.let { it in 1..(page?.count ?: 0) } != true)
                 TextButton(enabled = pageInput.toIntOrNull()?.let { it in 1..(page?.count ?: 0) } == true,
                     onClick = { goTo(pageInput.toInt() - 1); settingsVisible = false }) { Text("Go") }
             }
@@ -536,7 +545,9 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
 private fun ScrollImagePage(book: BookEntity, index: Int, count: Int, pdfSource: PdfPageSource?) {
     var page by remember(book.id, index) { mutableStateOf<RenderedPage?>(null) }
     var error by remember(book.id, index) { mutableStateOf<String?>(null) }
-    LaunchedEffect(book.id, index) {
+    var attempt by remember(book.id, index) { mutableIntStateOf(0) }
+    LaunchedEffect(book.id, index, attempt) {
+        error = null
         try {
             page = withContext(Dispatchers.IO) {
                 val fraction = index.toFloat() / (count - 1).coerceAtLeast(1)
@@ -551,7 +562,10 @@ private fun ScrollImagePage(book: BookEntity, index: Int, count: Int, pdfSource:
     if (rendered != null) Image(rendered.bitmap.asImageBitmap(), "Page ${index + 1}",
         Modifier.fillMaxWidth().aspectRatio(rendered.bitmap.width.toFloat() / rendered.bitmap.height), contentScale = ContentScale.FillWidth)
     else Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) {
-        if (error == null) CircularProgressIndicator() else Text(error.orEmpty(), Modifier.padding(16.dp))
+        if (error == null) CircularProgressIndicator() else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Could not load page ${index + 1}.", Modifier.padding(horizontal = 16.dp))
+            TextButton(onClick = { attempt++ }) { Text("Retry") }
+        }
     }
 }
 

@@ -9,7 +9,7 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 
-enum class PdfEpubMode { Text, Images }
+enum class PdfEpubMode { Text, Images, Hybrid }
 
 /** Compatibility facade for the original page-image/text converter and the durable job runner. */
 internal class PdfEpubConverter(private val context: Context) {
