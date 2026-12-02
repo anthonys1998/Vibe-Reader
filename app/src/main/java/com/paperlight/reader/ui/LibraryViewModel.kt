@@ -460,7 +460,7 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
         job.status in setOf(WebNovelJobState.QUEUED, WebNovelJobState.PAUSED, WebNovelJobState.INTERRUPTED, WebNovelJobState.FAILED) ||
             job.status == WebNovelJobState.WAITING_RATE_LIMIT
 
-    fun enqueuePdfConversion(source: Uri, displayName: String, mode: PdfEpubMode, libraryId: String) {
+    fun enqueuePdfConversion(source: Uri, displayName: String, mode: PdfEpubMode, libraryId: String, password: String = "") {
         if (!recoveryAllowsLibraryAction()) return
         viewModelScope.launch {
             try {
@@ -469,6 +469,7 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
                     displayName = displayName,
                     libraryId = libraryId,
                     mode = mode,
+                    password = password,
                 )
                 _message.value = "Queued ${job.sourceName} for PDF conversion."
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -479,11 +480,11 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
         }
     }
 
-    fun enqueueLibraryPdfConversion(bookId: String, mode: PdfEpubMode) {
+    fun enqueueLibraryPdfConversion(bookId: String, mode: PdfEpubMode, password: String = "") {
         if (!recoveryAllowsLibraryAction()) return
         viewModelScope.launch {
             try {
-                val job = repository.enqueueLibraryPdfConversion(bookId, mode)
+                val job = repository.enqueueLibraryPdfConversion(bookId, mode, password)
                 _message.value = "Queued ${job.sourceName} for PDF conversion."
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -497,8 +498,8 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
         repository.resumePdfConversionJob(id)
     }
 
-    fun retryPdfConversionJob(id: String) = runPdfConversionJobAction("Could not retry this PDF conversion.") {
-        repository.retryPdfConversionJob(id)
+    fun retryPdfConversionJob(id: String, password: String? = null) = runPdfConversionJobAction("Could not retry this PDF conversion.") {
+        repository.retryPdfConversionJob(id, password)
     }
 
     fun pausePdfConversionJob(id: String) = runPdfConversionJobAction("Could not pause this PDF conversion.") {

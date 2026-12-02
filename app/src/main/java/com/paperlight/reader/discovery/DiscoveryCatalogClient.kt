@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.paperlight.reader.data.DiscoverySourceEntity
 import com.paperlight.reader.data.DiscoverySourceKind
+import com.paperlight.reader.data.DiscoverySourceIds
 import com.paperlight.reader.data.WebNovelScrapeOptionsJson
 import com.paperlight.reader.webnovel.RenderedNovelPage
 import com.paperlight.reader.webnovel.WebNovelScrapeOptions
@@ -132,7 +133,7 @@ object DiscoverySourceConfigCodec {
 
 object DiscoveryCatalogCache {
     fun key(source: DiscoverySourceEntity, query: String, mode: String, pageUrl: String?): String {
-        val raw = listOf("catalog-parser-v2", source.id, source.kind, source.baseUrl, source.configJson, query.trim(), mode, pageUrl.orEmpty())
+        val raw = listOf("catalog-parser-v3", source.id, source.kind, source.baseUrl, source.configJson, query.trim(), mode, pageUrl.orEmpty())
             .joinToString("\n")
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -321,9 +322,25 @@ object DiscoveryCatalogClient {
         }
     }
 
+    // Built-in defaults are applied at read time so existing installs and backups receive them too.
+    fun effectiveConfig(source: DiscoverySourceEntity): DiscoverySourceConfig {
+        val config = DiscoverySourceConfigCodec.decode(source.configJson)
+        if (source.kind != DiscoverySourceKind.HTML || novelPingLayout(source.baseUrl) == null) return config
+        val builtIn = source.id == DiscoverySourceIds.NOVELPING
+        val uri = URI(source.baseUrl)
+        val origin = "${uri.scheme}://${uri.rawAuthority}"
+        val oldPopular = "$origin/sort/hot"
+        return config.copy(
+            searchUrlTemplate = if (builtIn) config.searchUrlTemplate.ifBlank { "$origin/search?keyword={searchTerms}" } else config.searchUrlTemplate,
+            htmlLatestUrl = if (builtIn) config.htmlLatestUrl.ifBlank { "$origin/sort/updates" } else config.htmlLatestUrl,
+            htmlPopularUrl = if ((builtIn && config.htmlPopularUrl.isBlank()) || config.htmlPopularUrl == oldPopular)
+                "$origin/sort/popular" else config.htmlPopularUrl,
+        )
+    }
+
     suspend fun search(source: DiscoverySourceEntity, query: String, mode: String = MODE_BROWSE,
         pageUrl: String? = null, renderedContext: Context? = null): DiscoveryPage = withContext(Dispatchers.IO) {
-        val config = DiscoverySourceConfigCodec.decode(source.configJson)
+        val config = effectiveConfig(source)
         when (source.kind) {
             DiscoverySourceKind.STANDARD_EBOOKS -> searchStandardEbooks(source, query, mode, pageUrl)
             DiscoverySourceKind.GUTENBERG -> searchGutenberg(source, query, pageUrl)
@@ -506,7 +523,6 @@ object DiscoveryCatalogClient {
         val authorSelector: String,
         val detailsSelector: String,
         val coverSelector: String,
-        val isHome: Boolean = false,
     )
 
     private fun novelPingLayout(url: String): NovelPingLayout? = runCatching {
@@ -521,7 +537,6 @@ object DiscoveryCatalogClient {
                 authorSelector = "",
                 detailsSelector = "a[href]",
                 coverSelector = "img.item-img, picture source",
-                isHome = true,
             )
             uri.path == "/search" -> NovelPingLayout(
                 scopeSelector = "#search-results[data-search-results], #search-results",
@@ -561,7 +576,7 @@ object DiscoveryCatalogClient {
             htmlCoverSelector = layout.coverSelector,
             searchUrlTemplate = existing.searchUrlTemplate.ifBlank { "$origin/search?keyword={searchTerms}" },
             htmlLatestUrl = existing.htmlLatestUrl.ifBlank { "$origin/sort/updates" },
-            htmlPopularUrl = existing.htmlPopularUrl.ifBlank { "$origin/sort/hot" },
+            htmlPopularUrl = existing.htmlPopularUrl.ifBlank { "$origin/sort/popular" },
             excludeNonCatalogRegions = true,
         )
     }
@@ -577,21 +592,21 @@ object DiscoveryCatalogClient {
         val current = runCatching {
             parseHtmlList(root.outerHtml(), finalUrl, config, query)
         }.getOrNull()?.filterNovelPingBooks()
-        val preferredHasCovers = current?.books?.any { it.coverUrl != null } == true
-        if (current != null && current.books.isNotEmpty() && (!layout.isHome || preferredHasCovers)) {
-            return current.copy(nextUrl = nextPageLink(document)?.attr("href")?.let { safeResolve(finalUrl, it) })
-        }
-
         val fallbackConfig = novelPingConfig(document, finalUrl, config, layout)
         val detected = runCatching {
             parseHtmlList(root.outerHtml(), finalUrl, fallbackConfig, query)
         }.getOrNull()?.filterNovelPingBooks()
-        if (detected != null && detected.books.isNotEmpty()) {
+        val currentBooks = current?.books.orEmpty()
+        val detectedBooks = detected?.books.orEmpty()
+        val detectedIsBetter = detectedBooks.size > currentBooks.size ||
+            detectedBooks.count { it.coverUrl != null } > currentBooks.count { it.coverUrl != null } ||
+            detectedBooks.count { it.author.isNotBlank() } > currentBooks.count { it.author.isNotBlank() }
+        if (detected != null && detectedBooks.isNotEmpty() && detectedIsBetter) {
             return detected.copy(
                 nextUrl = nextPageLink(document)?.attr("href")?.let { safeResolve(finalUrl, it) },
             )
         }
-        if (query.isNotBlank() && layout.scopeSelector.contains("search-results")) {
+        if (currentBooks.isEmpty() && query.isNotBlank() && layout.scopeSelector.contains("search-results")) {
             return DiscoveryPage(emptyList(), nextUrl = nextPageLink(document)?.attr("href")
                 ?.let { safeResolve(finalUrl, it) })
         }

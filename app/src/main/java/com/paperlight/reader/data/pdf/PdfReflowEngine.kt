@@ -15,6 +15,8 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
+import com.tom_roush.pdfbox.rendering.ImageType
+import com.tom_roush.pdfbox.rendering.PDFRenderer as PdfBoxRenderer
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
@@ -46,8 +48,8 @@ internal class PdfReflowEngine(private val context: Context) {
         private const val MAX_EPUB_BYTES = 512L * 1024L * 1024L
         private const val MAX_OCR_WIDTH = 2200
         private const val MAX_OCR_HEIGHT = 3000
-        private const val MAX_IMAGE_WIDTH = 1400
-        private const val MAX_IMAGE_HEIGHT = 2100
+        private const val MAX_IMAGE_WIDTH = 1800
+        private const val MAX_IMAGE_HEIGHT = 2700
         private const val MIN_TEXT_CHARS = 35
         private const val CONTAINER_XML = "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile full-path=\"EPUB/book.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"
     }
@@ -60,6 +62,7 @@ internal class PdfReflowEngine(private val context: Context) {
         checkpointDirectory: File,
         shouldStop: suspend () -> PdfConversionStop?,
         onCheckpointProgress: suspend (PdfConversionStage, Int, Int) -> Unit,
+        password: String = "",
     ): PdfConversionResult = withContext(Dispatchers.IO) {
         require(inputSnapshot.isFile && inputSnapshot.length() > 0L) { "The PDF snapshot is missing or empty." }
         require(inputSnapshot.length() <= MAX_SOURCE_BYTES) { "This PDF is larger than the supported 256 MiB snapshot limit." }
@@ -69,12 +72,14 @@ internal class PdfReflowEngine(private val context: Context) {
         onCheckpointProgress(PdfConversionStage.SnapshotValidation, 0, 0)
         PDFBoxResourceLoader.init(context.applicationContext)
         val pdf = try {
-            PDDocument.load(inputSnapshot, MemoryUsageSetting.setupTempFileOnly().setTempDir(context.cacheDir))
+            PDDocument.load(inputSnapshot, password, MemoryUsageSetting.setupTempFileOnly().setTempDir(context.cacheDir))
         } catch (_: InvalidPasswordException) {
-            error("Password-protected PDFs cannot be converted.")
+            error("The PDF password is missing or incorrect. Retry with the correct password.")
         }
         pdf.use { document ->
-            require(!document.isEncrypted) { "Encrypted PDFs cannot be converted." }
+            require(!document.isEncrypted || document.currentAccessPermission.canExtractContent()) {
+                "This PDF's security settings do not allow content extraction. Ask the owner for an unrestricted copy."
+            }
             val totalPages = document.numberOfPages
             require(totalPages > 0) { "This PDF has no pages." }
             val checkpoint = PdfEpubCheckpointStore(checkpointDirectory, inputHash, mode, totalPages)
@@ -84,17 +89,23 @@ internal class PdfReflowEngine(private val context: Context) {
                 it.matches(Regex("[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*"))
             } ?: "und"
             val outlines = extractOutlines(document)
-            var rendererHandle: PdfRendererHandle? = null
+            var rendererHandle: PdfPageRendererHandle? = null
             var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
-            fun renderer(): PdfRendererHandle = rendererHandle ?: PdfRendererHandle(inputSnapshot).also { rendererHandle = it }
+            fun renderer(): PdfPageRendererHandle = rendererHandle ?: if (document.isEncrypted) {
+                PdfBoxRendererHandle(document)
+            } else {
+                PdfRendererHandle(inputSnapshot)
+            }.also { rendererHandle = it }
             try {
                 for (number in 1..totalPages) {
                         currentCoroutineContext().ensureActive()
                         if (!checkpoint.hasPage(number)) {
                             requestedStop(shouldStop)?.let { return@withContext stopResult(it, inputHash) }
                             val page = document.getPage(number - 1)
-                            val width = page.mediaBox.width.coerceAtLeast(1f)
-                            val height = page.mediaBox.height.coerceAtLeast(1f)
+                            val crop = page.cropBox
+                            val rotated = page.rotation % 180 != 0
+                            val width = (if (rotated) crop.height else crop.width).coerceAtLeast(1f)
+                            val height = (if (rotated) crop.width else crop.height).coerceAtLeast(1f)
                             var lines = if (mode == "Text") extractPage(document, number) else emptyList()
                             var usedOcr = false
                             if (mode == "Text" && lines.sumOf { it.text.length } < MIN_TEXT_CHARS) {
@@ -211,35 +222,30 @@ internal class PdfReflowEngine(private val context: Context) {
     }
 
     private suspend fun recognizePage(
-        renderer: PdfRendererHandle,
+        renderer: PdfPageRendererHandle,
         number: Int,
         pageWidth: Float,
         pageHeight: Float,
         recognizer: com.google.mlkit.vision.text.TextRecognizer,
     ): List<PdfTextLine> {
         currentCoroutineContext().ensureActive()
-        val page = renderer.openPage(number)
-        return page.use {
-            val scale = minOf(MAX_OCR_WIDTH.toFloat() / page.width, MAX_OCR_HEIGHT.toFloat() / page.height)
-            val bitmapWidth = (page.width * scale).roundToInt().coerceAtLeast(1)
-            val bitmapHeight = (page.height * scale).roundToInt().coerceAtLeast(1)
-            require(bitmapWidth.toLong() * bitmapHeight <= MAX_OCR_WIDTH.toLong() * MAX_OCR_HEIGHT) { "PDF OCR bitmap exceeded its size limit." }
-            val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
-            try {
-                bitmap.eraseColor(Color.WHITE)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                val result = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)))
-                val xRatio = pageWidth / bitmapWidth.toFloat()
-                val yRatio = pageHeight / bitmapHeight.toFloat()
-                result.textBlocks.flatMap { it.lines }.mapNotNull { line ->
-                    val box = line.boundingBox ?: return@mapNotNull null
-                    val text = line.text.trim().take(PdfEpubCheckpointStore.MAX_LINE_CHARS)
-                    if (text.isBlank()) return@mapNotNull null
-                    PdfTextLine(text, box.left * xRatio, box.top * yRatio, box.width() * xRatio, box.height() * yRatio)
-                }.sortedWith(compareBy<PdfTextLine> { it.y }.thenBy { it.x })
-            } finally {
-                bitmap.recycle()
+        val bitmap = renderer.render(number, MAX_OCR_WIDTH, MAX_OCR_HEIGHT)
+        try {
+            require(bitmap.width <= MAX_OCR_WIDTH && bitmap.height <= MAX_OCR_HEIGHT &&
+                bitmap.width.toLong() * bitmap.height <= MAX_OCR_WIDTH.toLong() * MAX_OCR_HEIGHT) {
+                "PDF OCR bitmap exceeded its size limit."
             }
+            val result = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)))
+            val xRatio = pageWidth / bitmap.width.toFloat()
+            val yRatio = pageHeight / bitmap.height.toFloat()
+            return result.textBlocks.flatMap { it.lines }.mapNotNull { line ->
+                val box = line.boundingBox ?: return@mapNotNull null
+                val text = line.text.trim().take(PdfEpubCheckpointStore.MAX_LINE_CHARS)
+                if (text.isBlank()) return@mapNotNull null
+                PdfTextLine(text, box.left * xRatio, box.top * yRatio, box.width() * xRatio, box.height() * yRatio)
+            }.sortedWith(compareBy<PdfTextLine> { it.y }.thenBy { it.x })
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -339,12 +345,14 @@ internal class PdfReflowEngine(private val context: Context) {
                             zip.closeEntry()
                         }
                     }
-                    fun startSection(sectionTitle: String) {
+                    fun startSection(sectionTitle: String, page: PdfPageRecord) {
                         closeSection()
                         val section = EpubSection(sections.size + 1, sectionTitle)
                         sections += section
                         activeSection = section
-                        val html = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"${xml(language)}\"><head><title>${xml(sectionTitle)}</title><meta charset=\"UTF-8\"/></head><body><h1>${xml(sectionTitle)}</h1>"
+                        val viewport = if (mode == "Images") "<meta name=\"viewport\" content=\"width=${page.width.roundToInt().coerceAtLeast(1)},height=${page.height.roundToInt().coerceAtLeast(1)}\"/>" else ""
+                        val body = if (mode == "Images") "<body style=\"margin:0;padding:0;\">" else "<body><h1>${xml(sectionTitle)}</h1>"
+                        val html = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"${xml(language)}\"><head><title>${xml(sectionTitle)}</title><meta charset=\"UTF-8\"/>$viewport</head>$body"
                         zip.putNextEntry(ZipEntry(section.path))
                         zip.write(html.toByteArray(Charsets.UTF_8))
                     }
@@ -357,7 +365,7 @@ internal class PdfReflowEngine(private val context: Context) {
                         val startsSection = mode == "Images" || explicitTitle != null || heading != null
                         if (activeSection == null || startsSection) {
                             val sectionTitle = explicitTitle ?: heading?.text ?: if (mode == "Images") "Page $pageNumber" else title.ifBlank { "Document" }
-                            startSection(sectionTitle)
+                            startSection(sectionTitle, record)
                             activeSection?.startPage = pageNumber
                         }
                         if (record.imageFallback) {
@@ -365,7 +373,8 @@ internal class PdfReflowEngine(private val context: Context) {
                             writePageAnchor(pageNumber)
                             pageAnchorWritten = true
                             if (record.imageFile != null) {
-                                zip.write("<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>".toByteArray(Charsets.UTF_8))
+                                val imageHtml = if (mode == "Images") "<img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber\" style=\"display:block;width:100%;height:auto;\"/>" else "<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>"
+                                zip.write(imageHtml.toByteArray(Charsets.UTF_8))
                             } else {
                                 zip.write("<p>Page $pageNumber could not be reflowed.</p>".toByteArray(Charsets.UTF_8))
                             }
@@ -409,9 +418,10 @@ internal class PdfReflowEngine(private val context: Context) {
                     val spine = sections.joinToString("") { "<itemref idref=\"chapter${it.number}\"/>" }
                     val creator = if (author.isBlank()) "" else "<dc:creator>${xml(author)}</dc:creator>"
                     val modified = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+                    val rendition = if (mode == "Images") "<meta property=\"rendition:layout\">pre-paginated</meta><meta property=\"rendition:spread\">none</meta>" else ""
                     zip.writeXml(
                         "EPUB/book.opf",
-                        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"book-id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"book-id\">urn:uuid:${UUID.randomUUID()}</dc:identifier><dc:title>${xml(title)}</dc:title><dc:language>${xml(language)}</dc:language>$creator<meta property=\"dcterms:modified\">$modified</meta></metadata><manifest>$items</manifest><spine>$spine</spine></package>",
+                        "<package xmlns=\"http://www.idpf.org/2007/opf\" prefix=\"rendition: http://www.idpf.org/vocab/rendition/#\" version=\"3.0\" unique-identifier=\"book-id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"book-id\">urn:uuid:${UUID.randomUUID()}</dc:identifier><dc:title>${xml(title)}</dc:title><dc:language>${xml(language)}</dc:language>$creator<meta property=\"dcterms:modified\">$modified</meta>$rendition</metadata><manifest>$items</manifest><spine>$spine</spine></package>",
                     )
                 }
             }
@@ -452,17 +462,19 @@ internal class PdfReflowEngine(private val context: Context) {
     }
 
     private fun buildNavigation(sections: List<EpubSection>, outlines: List<PdfOutlineEntry>, language: String): String {
-        val byPage = sections.mapNotNull { section ->
-            val page = section.startPage ?: return@mapNotNull null
-            page to section
-        }.toMap()
-        val navItems = outlines.mapNotNull { outline ->
-            val section = byPage[outline.pageNumber] ?: sections.firstOrNull { it.startPage != null && it.startPage!! <= outline.pageNumber }
-            section?.let { "<li><a href=\"${it.fileName}#pdf-page-${outline.pageNumber}\">${xml(outline.title)}</a></li>" }
-        }.distinct().joinToString("")
-        val seenFiles = outlines.mapNotNull { outline -> byPage[outline.pageNumber]?.fileName }.toSet()
-        val inferred = sections.filterNot { it.fileName in seenFiles }.joinToString("") { "<li><a href=\"${it.fileName}\">${xml(it.title)}</a></li>" }
-        val toc = (navItems + inferred).ifBlank { sections.joinToString("") { "<li><a href=\"${it.fileName}\">${xml(it.title)}</a></li>" } }
+        val validOutlines = outlines.filter { outline ->
+            sections.any { section -> section.startPage == outline.pageNumber }
+        }.groupBy { it.pageNumber }
+        val toc = sections.joinToString("") { section ->
+            val entries = validOutlines[section.startPage].orEmpty().distinctBy { it.title }
+            if (entries.isEmpty()) {
+                "<li><a href=\"${section.fileName}\">${xml(section.title)}</a></li>"
+            } else {
+                entries.joinToString("") { outline ->
+                    "<li><a href=\"${section.fileName}#pdf-page-${outline.pageNumber}\">${xml(outline.title)}</a></li>"
+                }
+            }
+        }
         return "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"${xml(language)}\"><head><title>Contents</title></head><body><nav epub:type=\"toc\"><h1>Contents</h1><ol>$toc</ol></nav></body></html>"
     }
 
@@ -498,30 +510,25 @@ internal class PdfReflowEngine(private val context: Context) {
         }
     }
 
-    private fun renderPageToTemp(renderer: PdfRendererHandle, number: Int, directory: File): File {
-        val page = renderer.openPage(number)
-        page.use {
-            val scale = minOf(MAX_IMAGE_WIDTH.toFloat() / page.width, MAX_IMAGE_HEIGHT.toFloat() / page.height)
-            val width = (page.width * scale).roundToInt().coerceAtLeast(1)
-            val height = (page.height * scale).roundToInt().coerceAtLeast(1)
-            require(width.toLong() * height <= MAX_IMAGE_WIDTH.toLong() * MAX_IMAGE_HEIGHT) { "PDF page image exceeded its size limit." }
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val temp = File(directory, "page-${number.toString().padStart(6, '0')}.jpg.tmp")
-            try {
-                bitmap.eraseColor(Color.WHITE)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                FileOutputStream(temp).use { stream ->
-                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 88, stream)) { "Could not encode PDF page $number." }
-                    stream.flush()
-                    stream.fd.sync()
-                }
-                return temp
-            } catch (failure: Throwable) {
-                temp.delete()
-                throw failure
-            } finally {
-                bitmap.recycle()
+    private fun renderPageToTemp(renderer: PdfPageRendererHandle, number: Int, directory: File): File {
+        val bitmap = renderer.render(number, MAX_IMAGE_WIDTH, MAX_IMAGE_HEIGHT)
+        val temp = File(directory, "page-${number.toString().padStart(6, '0')}.jpg.tmp")
+        try {
+            require(bitmap.width <= MAX_IMAGE_WIDTH && bitmap.height <= MAX_IMAGE_HEIGHT &&
+                bitmap.width.toLong() * bitmap.height <= MAX_IMAGE_WIDTH.toLong() * MAX_IMAGE_HEIGHT) {
+                "PDF page image exceeded its size limit."
             }
+            FileOutputStream(temp).use { stream ->
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 88, stream)) { "Could not encode PDF page $number." }
+                stream.flush()
+                stream.fd.sync()
+            }
+            return temp
+        } catch (failure: Throwable) {
+            temp.delete()
+            throw failure
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -563,7 +570,7 @@ internal class PdfReflowEngine(private val context: Context) {
                 '>' -> append("&gt;")
                 '"' -> append("&quot;")
                 '\'' -> append("&apos;")
-                else -> if (char >= ' ' && char != '\uFFFE' && char != '\uFFFF') append(char)
+                else -> if ((char >= ' ' || char == '\n' || char == '\r' || char == '\t') && char != '\uFFFE' && char != '\uFFFF') append(char)
             }
         }
     }
@@ -574,7 +581,11 @@ internal class PdfReflowEngine(private val context: Context) {
         val path: String get() = "EPUB/$fileName"
     }
 
-    private class PdfRendererHandle(source: File) : AutoCloseable {
+    private interface PdfPageRendererHandle : AutoCloseable {
+        fun render(number: Int, maxWidth: Int, maxHeight: Int): Bitmap
+    }
+
+    private class PdfRendererHandle(source: File) : PdfPageRendererHandle {
         private val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
         private val renderer = try {
             PdfRenderer(descriptor)
@@ -583,11 +594,39 @@ internal class PdfReflowEngine(private val context: Context) {
             throw failure
         }
 
-        fun openPage(number: Int): PdfRenderer.Page = renderer.openPage(number - 1)
+        override fun render(number: Int, maxWidth: Int, maxHeight: Int): Bitmap = renderer.openPage(number - 1).use { page ->
+            val scale = minOf(maxWidth.toFloat() / page.width, maxHeight.toFloat() / page.height)
+            val bitmap = Bitmap.createBitmap((page.width * scale).roundToInt().coerceAtLeast(1),
+                (page.height * scale).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(Color.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap
+            } catch (failure: Throwable) {
+                bitmap.recycle()
+                throw failure
+            }
+        }
         override fun close() {
             renderer.close()
             descriptor.close()
         }
+    }
+
+    private class PdfBoxRendererHandle(private val document: PDDocument) : PdfPageRendererHandle {
+        private val renderer = PdfBoxRenderer(document).apply { setSubsamplingAllowed(true) }
+
+        override fun render(number: Int, maxWidth: Int, maxHeight: Int): Bitmap {
+            val page = document.getPage(number - 1)
+            val crop = page.cropBox
+            val rotated = page.rotation % 180 != 0
+            val pageWidth = (if (rotated) crop.height else crop.width).coerceAtLeast(1f)
+            val pageHeight = (if (rotated) crop.width else crop.height).coerceAtLeast(1f)
+            val scale = minOf(maxWidth / pageWidth, maxHeight / pageHeight)
+            return renderer.renderImage(number - 1, scale, ImageType.RGB)
+        }
+
+        override fun close() = Unit
     }
 
     private class BoundedOutputStream(output: OutputStream, private val limit: Long) : FilterOutputStream(output) {

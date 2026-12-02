@@ -6,6 +6,8 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
@@ -13,6 +15,8 @@ import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDoc
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import java.io.File
 import java.util.zip.ZipFile
+import java.util.zip.ZipEntry
+import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -54,7 +58,14 @@ class PdfReflowEngineTest {
         assertTrue(result is PdfConversionResult.Completed)
         assertTrue((result as PdfConversionResult.Completed).fallbackPageNumbers.isEmpty())
         ZipFile(output).use { zip ->
-            assertEquals("mimetype", zip.entries().nextElement().name)
+            val mime = zip.entries().nextElement()
+            assertEquals("mimetype", mime.name)
+            assertEquals(ZipEntry.STORED, mime.method)
+            assertEquals("application/epub+zip", zip.getInputStream(mime).bufferedReader().use { it.readText() })
+            val parser = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
+            zip.entries().asSequence().filter { it.name.endsWith(".xml") || it.name.endsWith(".opf") || it.name.endsWith(".xhtml") }.forEach { entry ->
+                zip.getInputStream(entry).use { parser.parse(it) }
+            }
             val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
             val textOnly = chapter.replace(Regex("<[^>]+>"), "")
             assertTrue(textOnly.contains("This paragraph continues across the page boundary and finishes cleanly."))
@@ -106,6 +117,31 @@ class PdfReflowEngineTest {
     }
 
     @Test
+    fun navigationListsUnbookmarkedSectionsBeforeLaterBookmarks() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf { document, pages ->
+            drawLine(document, pages[0], "First page has enough ordinary text for the text extraction path.", 700f)
+            drawLine(document, pages[1], "Second page has enough ordinary text for the text extraction path.", 700f)
+            val outline = PDDocumentOutline()
+            document.documentCatalog.documentOutline = outline
+            outline.addLast(PDOutlineItem().apply {
+                title = "Second & final"
+                destination = PDPageFitDestination().apply { page = pages[1] }
+            })
+        }
+        val output = File(temporaryFolder.root, "ordered-nav.epub")
+        PdfReflowEngine(context).convert(input, output, "Fallback", "Text", File(temporaryFolder.root, "ordered-nav"), { null }, { _, _, _ -> })
+        ZipFile(output).use { zip ->
+            val nav = zip.getInputStream(zip.getEntry("EPUB/nav.xhtml")).bufferedReader().use { it.readText() }
+            assertTrue(nav.indexOf("chapter-0001.xhtml") < nav.indexOf("chapter-0002.xhtml#pdf-page-2"))
+            assertTrue(nav.contains("Second &amp; final"))
+            val second = zip.getInputStream(zip.getEntry("EPUB/chapter-0002.xhtml")).bufferedReader().use { it.readText() }
+            assertTrue(second.contains("id=\"pdf-page-2\""))
+        }
+    }
+
+    @Test
     fun extractsHorizontalColumnGapsFromGeneratedTwoColumnPdf() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)
@@ -122,6 +158,92 @@ class PdfReflowEngineTest {
         }
     }
 
+    @Test
+    fun encryptedPdfWithEmptyPasswordAndExtractionPermissionSupportsTextAndImages() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createEncryptedPdf(userPassword = "", allowExtraction = true)
+        val engine = PdfReflowEngine(context)
+
+        val textOutput = File(temporaryFolder.root, "encrypted-text.epub")
+        val textResult = engine.convert(
+            input, textOutput, "Encrypted fixture", "Text", File(temporaryFolder.root, "encrypted-text-checkpoint"), { null }, { _, _, _ -> },
+        )
+        assertTrue(textResult is PdfConversionResult.Completed)
+        ZipFile(textOutput).use { zip ->
+            val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+            assertTrue(chapter.contains("Encrypted text extraction is allowed and should remain readable."))
+        }
+
+        val imageOutput = File(temporaryFolder.root, "encrypted-images.epub")
+        val imageResult = engine.convert(
+            input, imageOutput, "Encrypted fixture", "Images", File(temporaryFolder.root, "encrypted-images-checkpoint"), { null }, { _, _, _ -> },
+        )
+        assertTrue(imageResult is PdfConversionResult.Completed)
+        assertEquals(listOf(1), (imageResult as PdfConversionResult.Completed).fallbackPageNumbers)
+        ZipFile(imageOutput).use { zip ->
+            assertTrue(zip.getEntry("EPUB/page-1.jpg") != null)
+            val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+            val opf = zip.getInputStream(zip.getEntry("EPUB/book.opf")).bufferedReader().use { it.readText() }
+            assertTrue(chapter.contains("name=\"viewport\""))
+            assertTrue(!chapter.contains("<h1>"))
+            assertTrue(chapter.contains("width:100%;height:auto"))
+            assertTrue(!chapter.contains("position:absolute"))
+            assertTrue(opf.contains("<meta property=\"rendition:layout\">pre-paginated</meta>"))
+        }
+    }
+
+    @Test
+    fun encryptedPdfWithoutExtractionPermissionFailsBeforeImagesRendering() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createEncryptedPdf(userPassword = "", allowExtraction = false)
+        val message = try {
+            PdfReflowEngine(context).convert(
+                input, File(temporaryFolder.root, "restricted.epub"), "Restricted", "Images",
+                File(temporaryFolder.root, "restricted-checkpoint"), { null }, { _, _, _ -> },
+            )
+            error("Restricted extraction should fail")
+        } catch (failure: IllegalArgumentException) {
+            failure.message.orEmpty()
+        }
+        assertTrue(message.contains("security settings do not allow content extraction"))
+    }
+
+    @Test
+    fun encryptedPdfWithNonEmptyPasswordReportsThatPasswordIsRequired() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createEncryptedPdf(userPassword = "secret", allowExtraction = true)
+        val message = try {
+            PdfReflowEngine(context).convert(
+                input, File(temporaryFolder.root, "locked.epub"), "Locked", "Text",
+                File(temporaryFolder.root, "locked-checkpoint"), { null }, { _, _, _ -> },
+            )
+            error("A password-protected PDF should not open with an empty password")
+        } catch (failure: IllegalStateException) {
+            failure.message.orEmpty()
+        }
+        assertTrue(message.contains("password is missing or incorrect"))
+    }
+
+    @Test
+    fun encryptedPdfOpensWithSuppliedPassword() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createEncryptedPdf(userPassword = "secret", allowExtraction = true)
+        val output = File(temporaryFolder.root, "password.epub")
+        val result = PdfReflowEngine(context).convert(
+            input, output, "Locked", "Text", File(temporaryFolder.root, "password-checkpoint"),
+            { null }, { _, _, _ -> }, password = "secret",
+        )
+        assertTrue(result is PdfConversionResult.Completed)
+        ZipFile(output).use { zip ->
+            val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+            assertTrue(chapter.contains("Encrypted text extraction is allowed"))
+        }
+    }
+
     private fun createPdf(
         pageCount: Int = 2,
         fill: (PDDocument, List<PDPage>) -> Unit,
@@ -132,6 +254,19 @@ class PdfReflowEngineTest {
             document.documentInformation.title = "Fixture title"
             document.documentInformation.author = "Fixture author"
             fill(document, pages)
+            document.save(file)
+        }
+        return file
+    }
+
+    private fun createEncryptedPdf(userPassword: String, allowExtraction: Boolean): File {
+        val file = File(temporaryFolder.root, "encrypted-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle.LETTER).also(document::addPage)
+            drawLine(document, page, "Encrypted text extraction is allowed and should remain readable.", 700f)
+            val permission = AccessPermission().apply { setCanExtractContent(allowExtraction) }
+            val protection = StandardProtectionPolicy("owner-password", userPassword, permission).apply { encryptionKeyLength = 128 }
+            document.protect(protection)
             document.save(file)
         }
         return file

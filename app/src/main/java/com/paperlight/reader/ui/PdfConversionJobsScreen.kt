@@ -1,5 +1,7 @@
 package com.paperlight.reader.ui
 
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,6 +34,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -58,6 +62,8 @@ internal fun PdfConversionJobsScreen(
 ) {
     var detailsJobId by rememberSaveable { mutableStateOf<String?>(null) }
     var removeJobId by rememberSaveable { mutableStateOf<String?>(null) }
+    var retryJobId by remember { mutableStateOf<String?>(null) }
+    var retryPassword by remember { mutableStateOf("") }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -101,6 +107,7 @@ internal fun PdfConversionJobsScreen(
                             viewModel = viewModel,
                             onDetails = { detailsJobId = job.id },
                             onRemove = { removeJobId = job.id },
+                            onRetry = { if (job.error?.contains("password", ignoreCase = true) == true) retryJobId = job.id else viewModel.retryPdfConversionJob(job.id) },
                             onOpenBook = onOpenBook,
                         )
                     }
@@ -146,6 +153,17 @@ internal fun PdfConversionJobsScreen(
         )
     }
 
+    retryJobId?.let { id ->
+        AlertDialog(
+            onDismissRequest = { retryJobId = null; retryPassword = "" },
+            title = { Text("Enter PDF password") },
+            text = { OutlinedTextField(value = retryPassword, onValueChange = { retryPassword = it },
+                label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation()) },
+            confirmButton = { TextButton(onClick = { viewModel.retryPdfConversionJob(id, retryPassword); retryJobId = null; retryPassword = "" }) { Text("Retry") } },
+            dismissButton = { TextButton(onClick = { retryJobId = null; retryPassword = "" }) { Text("Cancel") } },
+        )
+    }
+
     jobs.firstOrNull { it.id == removeJobId }?.let { job ->
         AlertDialog(
             onDismissRequest = { removeJobId = null },
@@ -165,6 +183,7 @@ private fun PdfConversionJobCard(
     viewModel: LibraryViewModel,
     onDetails: () -> Unit,
     onRemove: () -> Unit,
+    onRetry: () -> Unit,
     onOpenBook: (String) -> Unit,
 ) {
     val status = job.status
@@ -199,7 +218,7 @@ private fun PdfConversionJobCard(
                     if (canResume) TextButton(onClick = { viewModel.resumePdfConversionJob(job.id) }) {
                         Text(if (status == PdfConversionJobState.QUEUED) "Start" else "Resume")
                     }
-                    if (canRetry) TextButton(onClick = { viewModel.retryPdfConversionJob(job.id) }) { Text("Retry") }
+                    if (canRetry) TextButton(onClick = onRetry) { Text("Retry") }
                     if (canPause) TextButton(onClick = { viewModel.pausePdfConversionJob(job.id) }) { Text("Pause") }
                     if (canCancel) TextButton(onClick = { viewModel.cancelPdfConversionJob(job.id) }) { Text("Cancel") }
                 }

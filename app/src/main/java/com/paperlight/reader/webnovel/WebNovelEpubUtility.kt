@@ -211,12 +211,14 @@ class WebNovelEpubUtility(context: Context) {
         onRateLimitWait: suspend (String, Long?) -> Unit,
     ): List<Pair<String, String?>>? {
         val archiveUrl = NovelPingChapterArchive.urlFor(toc) ?: return null
-        val archiveRequired = toc.selectFirst("#chapter-archive .loading") != null
         return try {
             val archive = fetch(archiveUrl, onRateLimitWait)
+            require(sameOrigin(validateHttpUrl(archiveUrl), validateHttpUrl(archive.baseUri()))) {
+                "NovelPing chapter archive redirected to a different site."
+            }
             NovelPingChapterArchive.extractLinks(archive, validateHttpUrl(toc.baseUri()))
                 .takeIf { it.isNotEmpty() }
-                ?: if (archiveRequired) error("NovelPing returned an empty chapter archive.") else null
+                ?: error("NovelPing returned an empty chapter archive.")
         } catch (failure: RateLimitDeferredException) {
             throw failure
         } catch (failure: kotlinx.coroutines.CancellationException) {
@@ -224,8 +226,7 @@ class WebNovelEpubUtility(context: Context) {
         } catch (failure: SecureFetchFallbackException) {
             throw failure
         } catch (failure: Exception) {
-            if (archiveRequired) throw IOException("Could not load NovelPing's complete chapter archive.", failure)
-            null
+            throw IOException("Could not load NovelPing's complete chapter archive.", failure)
         }
     }
 
@@ -262,20 +263,30 @@ class WebNovelEpubUtility(context: Context) {
     }
 
     private fun chapterTitle(document: Document, options: WebNovelScrapeOptions): String? {
-        val selector = if (isNovelBin(document) && options.chapterTitleSelector == "h1, h2")
-            ".reader-header-chapter" else options.chapterTitleSelector
+        val selector = when {
+            isNovelBin(document) && options.chapterTitleSelector == "h1, h2" -> ".reader-header-chapter"
+            isNovelPing(document) && options.chapterTitleSelector == "h1, h2" -> ".chr-title"
+            else -> options.chapterTitleSelector
+        }
         return document.selectFirst(selector)?.text()?.cleanText()?.takeIf(String::isNotBlank)
     }
 
     private fun chapterParagraphs(document: Document, options: WebNovelScrapeOptions, title: String?): List<String> {
-        val selector = if (isNovelBin(document) && options.chapterContentSelector == WebNovelScrapeOptions().chapterContentSelector)
-            ".reader-content" else options.chapterContentSelector
-        val content = selectContent(document, selector, allowBodyFallback = !options.renderInBrowser)
+        val selector = when {
+            isNovelBin(document) && options.chapterContentSelector == WebNovelScrapeOptions().chapterContentSelector -> ".reader-content"
+            isNovelPing(document) && options.chapterContentSelector == WebNovelScrapeOptions().chapterContentSelector -> "#chr-content"
+            else -> options.chapterContentSelector
+        }
+        val content = selectContent(document, selector, allowBodyFallback = !options.renderInBrowser &&
+            !(isNovelPing(document) && selector == "#chr-content"))
             ?: return emptyList()
         content.select(options.removeSelector).remove()
         if (isNovelBin(document)) content.select("h1.sr-only").remove()
         return extractParagraphs(content).let { if (it.firstOrNull() == title) it.drop(1) else it }
     }
+
+    private fun isNovelPing(document: Document): Boolean =
+        validateHttpUrl(document.baseUri()).host.lowercase(java.util.Locale.ROOT) in setOf("novelping.com", "www.novelping.com")
 
     private fun isNovelBin(document: Document): Boolean =
         validateHttpUrl(document.baseUri()).host.equals("novelbin.xyz", true)
@@ -316,6 +327,7 @@ class WebNovelEpubUtility(context: Context) {
                 continue
             }
             require(response.statusCode() in 200..299) { "Website returned HTTP ${response.statusCode()} for $url." }
+            require(response.bodyAsBytes().size < MAX_PAGE_BYTES) { "Website response is too large to read completely." }
             cooldownPreferences.edit().remove(host).apply()
             onRateLimitWait(host, null)
             return response.parse()

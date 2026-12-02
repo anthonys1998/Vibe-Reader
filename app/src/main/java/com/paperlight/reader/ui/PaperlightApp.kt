@@ -229,6 +229,7 @@ private fun PaperlightAppContent(
     var pendingPdfDisplayName by rememberSaveable { mutableStateOf("") }
     var pendingPdfTitle by rememberSaveable { mutableStateOf("") }
     var pdfConversionMode by rememberSaveable { mutableStateOf(PdfEpubMode.Text) }
+    var pdfConversionPassword by remember { mutableStateOf("") }
     var novelUrl by remember { mutableStateOf("") }
     var converterSourceId by remember { mutableStateOf<String?>(null) }
     var converterSourceBaseUrl by remember { mutableStateOf<String?>(null) }
@@ -956,11 +957,15 @@ private fun PaperlightAppContent(
 
     if (pagerState.settledPage == 0 && (pendingPdfUri != null || pendingPdfBookId != null)) {
         AlertDialog(
-            onDismissRequest = { pendingPdfUri = null; pendingPdfBookId = null },
+            onDismissRequest = { pendingPdfUri = null; pendingPdfBookId = null; pdfConversionPassword = "" },
             title = { Text("Convert PDF to EPUB") },
             text = {
                 Column {
                     Text(pendingPdfTitle, style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(value = pdfConversionPassword, onValueChange = { pdfConversionPassword = it },
+                        label = { Text("PDF password (if required)") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                     PdfEpubMode.entries.forEach { mode ->
                         val label = if (mode == PdfEpubMode.Text) "Reflowable text + OCR" else "Page images"
                         val detail = if (mode == PdfEpubMode.Text) "Extracts selectable text and OCRs scanned pages. Complex layouts may still read out of order."
@@ -981,17 +986,18 @@ private fun PaperlightAppContent(
             confirmButton = {
                 TextButton(onClick = {
                     val bookId = pendingPdfBookId
-                    if (bookId != null) viewModel.enqueueLibraryPdfConversion(bookId, pdfConversionMode)
+                    if (bookId != null) viewModel.enqueueLibraryPdfConversion(bookId, pdfConversionMode, pdfConversionPassword)
                     else pendingPdfUri?.let { sourceUri ->
-                        viewModel.enqueuePdfConversion(Uri.parse(sourceUri), pendingPdfDisplayName, pdfConversionMode, activeLibraryId ?: "default")
+                        viewModel.enqueuePdfConversion(Uri.parse(sourceUri), pendingPdfDisplayName, pdfConversionMode, activeLibraryId ?: "default", pdfConversionPassword)
                     }
+                    pdfConversionPassword = ""
                     pendingPdfUri = null
                     pendingPdfBookId = null
                     selectedBooks = emptySet()
                     showPdfConversionJobs = true
                 }) { Text("Convert and add") }
             },
-            dismissButton = { TextButton(onClick = { pendingPdfUri = null; pendingPdfBookId = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { pendingPdfUri = null; pendingPdfBookId = null; pdfConversionPassword = "" }) { Text("Cancel") } },
         )
     }
     if (showStatistics) ReadingStatisticsDialog(books) { showStatistics = false }

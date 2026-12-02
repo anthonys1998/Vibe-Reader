@@ -73,4 +73,17 @@ class NovelPingChapterArchiveTest {
             NovelPingChapterArchive.extractLinks(archive, URI("https://novelping.com/book/story")),
         )
     }
+    @Test fun archiveReadsTemplateTitlesWithoutCommentCounts() {
+        val archive = Jsoup.parse(
+            """<div data-chapter-archive-grid></div><template data-chapter-item-template>
+              <li data-chapter-item><a href="/book/story/chapter-1"><span class="chapter-title">Chapter 1 First</span><span class="chapter-comment-count">32</span></a></li>
+              <li data-chapter-item><a href="/book/story/chapter-2"><span class="chapter-title">Chapter 2 Second</span></a></li>
+            </template>""", "https://novelping.com/ajax/chapter-archive?novelId=story",
+        )
+        assertEquals(listOf(
+            "https://novelping.com/book/story/chapter-1" to "Chapter 1 First",
+            "https://novelping.com/book/story/chapter-2" to "Chapter 2 Second",
+        ), NovelPingChapterArchive.extractLinks(archive, URI("https://novelping.com/book/story")))
+    }
+
 }

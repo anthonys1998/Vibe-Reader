@@ -1,9 +1,13 @@
 package com.paperlight.reader.discovery
 
+import com.paperlight.reader.data.DiscoverySourceEntity
+import com.paperlight.reader.data.DiscoverySourceIds
+import com.paperlight.reader.data.DiscoverySourceKind
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
@@ -26,6 +30,29 @@ import org.jsoup.Jsoup
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DiscoveryCatalogClientTest {
+    @Test fun builtInNovelPingRoutesApplyToOldAndNewConfigurationsWithoutChangingCustomSources() {
+        val source = DiscoverySourceEntity(DiscoverySourceIds.NOVELPING, "NovelPing", DiscoverySourceKind.HTML,
+            "https://novelping.com", configJson = "{}", createdAt = 1, updatedAt = 1)
+        val oldCacheInput = listOf("catalog-parser-v2", source.id, source.kind, source.baseUrl,
+            source.configJson, "", DiscoveryCatalogClient.MODE_POPULAR, "").joinToString("\n")
+        val oldCacheKey = MessageDigest.getInstance("SHA-256").digest(oldCacheInput.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertFalse(oldCacheKey == DiscoveryCatalogCache.key(source, "", DiscoveryCatalogClient.MODE_POPULAR, null))
+        val defaults = DiscoveryCatalogClient.effectiveConfig(source)
+        assertEquals("https://novelping.com/sort/updates", defaults.htmlLatestUrl)
+        assertEquals("https://novelping.com/sort/popular", defaults.htmlPopularUrl)
+        assertEquals("https://novelping.com/search?keyword={searchTerms}", defaults.searchUrlTemplate)
+        val stale = source.copy(configJson = DiscoverySourceConfigCodec.encode(
+            DiscoverySourceConfig(htmlPopularUrl = "https://novelping.com/sort/hot")))
+        assertEquals(defaults.htmlPopularUrl, DiscoveryCatalogClient.effectiveConfig(stale).htmlPopularUrl)
+        val custom = stale.copy(id = "custom")
+        assertEquals(defaults.htmlPopularUrl, DiscoveryCatalogClient.effectiveConfig(custom).htmlPopularUrl)
+        assertTrue(DiscoveryCatalogClient.effectiveConfig(custom).searchUrlTemplate.isBlank())
+        val changed = source.copy(configJson = DiscoverySourceConfigCodec.encode(
+            DiscoverySourceConfig(htmlPopularUrl = "https://novelping.com/sort/rating")))
+        assertEquals("https://novelping.com/sort/rating", DiscoveryCatalogClient.effectiveConfig(changed).htmlPopularUrl)
+    }
+
     @Test fun standardEbooksParserReadsMetadataCoverAndNextPage() {
         val html = """
             <html><body>
@@ -252,7 +279,7 @@ class DiscoveryCatalogClientTest {
 
         assertEquals("https://novelping.com/search?keyword={searchTerms}", detected.config.searchUrlTemplate)
         assertEquals("https://novelping.com/sort/updates", detected.config.htmlLatestUrl)
-        assertEquals("https://novelping.com/sort/hot", detected.config.htmlPopularUrl)
+        assertEquals("https://novelping.com/sort/popular", detected.config.htmlPopularUrl)
         assertEquals(listOf("First Novel", "Second Novel"), detected.previewTitles)
 
         val aiSample = DiscoveryCatalogClient.sanitizedCatalogSample(Jsoup.parse(home, base), detected.config)
@@ -321,6 +348,10 @@ class DiscoveryCatalogClientTest {
             "sample",
         )
         assertEquals(listOf("Search Result", "Second Search Result"), autoDetectedSearch.books.map { it.title })
+        val savedSelectorSearch = DiscoveryCatalogClient.parseHtmlWithAutoDetection(
+            Jsoup.parse(searchResults, "https://novelping.com/search?keyword=sample"),
+            "https://novelping.com/search?keyword=sample", saved, "sample")
+        assertEquals(listOf("Search Result", "Second Search Result"), savedSelectorSearch.books.map { it.title })
 
         val emptySearch = """
             <main><div id="search-results" data-search-results><p>No novels found.</p></div></main>
@@ -353,7 +384,7 @@ class DiscoveryCatalogClientTest {
         assertEquals(listOf("Featured Story"), homeDetection.previewTitles)
         assertEquals(".item:has(.title h3)", homeDetection.config.htmlBookSelector)
         assertEquals("https://novelping.com/sort/updates", homeDetection.config.htmlLatestUrl)
-        assertEquals("https://novelping.com/sort/hot", homeDetection.config.htmlPopularUrl)
+        assertEquals("https://novelping.com/sort/popular", homeDetection.config.htmlPopularUrl)
 
         val staleHomeConfig = homeDetection.config
         val updatesUrl = "https://novelping.com/sort/updates"
@@ -375,6 +406,14 @@ class DiscoveryCatalogClientTest {
         assertEquals("https://novelping.com/covers/second.avif", updatesPage.books.last().coverUrl)
         assertEquals("https://novelping.com/sort/updates?page=2", updatesPage.nextUrl)
         assertNull(updatesPage.detectedConfig)
+
+        val incompleteConfig = staleHomeConfig.copy(
+            htmlBookSelector = ".row", htmlTitleSelector = "h3.novel-title",
+            htmlDetailLinkSelector = "h3.novel-title a", htmlAuthorSelector = "", htmlCoverSelector = "")
+        val recovered = DiscoveryCatalogClient.parseHtmlWithAutoDetection(
+            Jsoup.parse(updates, updatesUrl), updatesUrl, incompleteConfig, "")
+        assertEquals("Update Writer", recovered.books.first().author)
+        assertEquals("https://novelping.com/covers/updated.jpg", recovered.books.first().coverUrl)
 
         val hotUrl = "https://novelping.com/sort/hot"
         val hot = """

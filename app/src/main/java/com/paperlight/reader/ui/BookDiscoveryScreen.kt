@@ -141,7 +141,7 @@ internal fun BookDiscoveryScreen(
         else DiscoveryCatalogClient.MODE_BROWSE
     } else requestedMode
     val effectivePageUrl = if (sourceChanged) null else requestedPageUrl
-    val config = selectedSource?.let { DiscoverySourceConfigCodec.decode(it.configJson) } ?: DiscoverySourceConfig()
+    val config = selectedSource?.let { DiscoveryCatalogClient.effectiveConfig(it) } ?: DiscoverySourceConfig()
     val localHtmlFilter = selectedSource?.kind == DiscoverySourceKind.HTML && config.searchUrlTemplate.isBlank()
     val supportsSearch = selectedSource != null && (
         selectedSource.kind == DiscoverySourceKind.STANDARD_EBOOKS ||

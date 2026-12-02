@@ -56,6 +56,7 @@ internal class PdfEpubConverter(private val context: Context) {
         checkpointDirectory: File,
         shouldStop: suspend () -> PdfConversionStop?,
         onCheckpointProgress: suspend (PdfConversionStage, Int, Int) -> Unit,
+        password: String = "",
     ): PdfConversionResult = engine.convert(
         inputSnapshot = inputSnapshot,
         output = destination,
@@ -64,5 +65,6 @@ internal class PdfEpubConverter(private val context: Context) {
         checkpointDirectory = checkpointDirectory,
         shouldStop = shouldStop,
         onCheckpointProgress = onCheckpointProgress,
+        password = password,
     )
 }

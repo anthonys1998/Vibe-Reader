@@ -300,6 +300,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         displayName: String? = null,
         libraryId: String = "default",
         mode: PdfEpubMode = PdfEpubMode.Text,
+        password: String = "",
     ): PdfConversionJobEntity = withContext(Dispatchers.IO) {
         val job = withLibraryOperation {
             ensureDefaultLibraryUnlocked()
@@ -314,7 +315,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
                     else requireNotNull(context.contentResolver.openInputStream(sourceUri)) { "Unable to open the selected PDF." }
                 val snapshot = source.use { copyAndHashPdfInput(it, temporary) }
                 validatePdfSnapshot(temporary, snapshot.first)
-                enqueuePdfSnapshotUnlocked(temporary, name, snapshot.first, snapshot.second, libraryId, mode)
+                enqueuePdfSnapshotUnlocked(temporary, name, snapshot.first, snapshot.second, libraryId, mode, password)
             } catch (failure: Exception) {
                 temporary.delete()
                 throw failure
@@ -327,6 +328,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
     suspend fun enqueueLibraryPdfConversion(
         bookId: String,
         mode: PdfEpubMode = PdfEpubMode.Text,
+        password: String = "",
     ): PdfConversionJobEntity = withContext(Dispatchers.IO) {
         val job = withLibraryOperation {
             val book = requireNotNull(dao.bookById(bookId)) { "That book no longer exists." }
@@ -340,7 +342,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
                 val snapshot = source.inputStream().use { copyAndHashPdfInput(it, temporary) }
                 validatePdfSnapshot(temporary, snapshot.first)
                 enqueuePdfSnapshotUnlocked(temporary, book.fileName.ifBlank { source.name }, snapshot.first,
-                    snapshot.second, book.libraryId, mode)
+                    snapshot.second, book.libraryId, mode, password)
             } catch (failure: Exception) {
                 temporary.delete()
                 throw failure
@@ -357,10 +359,12 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         hash: String,
         libraryId: String,
         mode: PdfEpubMode,
+        password: String,
     ): PdfConversionJobEntity {
         val optionsJson = "{}"
         dao.matchingPdfConversionJob(hash, mode.name, optionsJson, libraryId)?.let { existing ->
             if (existing.status != PdfConversionJobState.COMPLETED || dao.bookById(existing.resultBookId) != null) {
+                com.paperlight.reader.data.pdf.PdfPasswordStore(context).save(existing.id, password)
                 temporary.delete()
                 return existing
             }
@@ -402,8 +406,10 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
             autoRun = existingBook == null,
         )
         try {
+            com.paperlight.reader.data.pdf.PdfPasswordStore(context).save(id, password)
             dao.insertPdfConversionJob(job)
         } catch (failure: Exception) {
+            com.paperlight.reader.data.pdf.PdfPasswordStore(context).remove(id)
             snapshotFile.delete()
             throw failure
         }
@@ -517,16 +523,24 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
 
     suspend fun resumePdfConversionJob(id: String): PdfConversionJobEntity? = requeuePdfConversionJob(id, retry = false)
 
-    suspend fun retryPdfConversionJob(id: String): PdfConversionJobEntity? = requeuePdfConversionJob(id, retry = true)
+    suspend fun retryPdfConversionJob(id: String, password: String? = null): PdfConversionJobEntity? =
+        requeuePdfConversionJob(id, retry = true, password = password)
 
-    private suspend fun requeuePdfConversionJob(id: String, retry: Boolean): PdfConversionJobEntity? =
+    private suspend fun requeuePdfConversionJob(id: String, retry: Boolean, password: String? = null): PdfConversionJobEntity? =
         withContext(Dispatchers.IO) {
             val job = withLibraryOperation {
                 val existing = dao.pdfConversionJobById(id) ?: return@withLibraryOperation null
+                val allowed = if (retry) setOf(PdfConversionJobState.FAILED, PdfConversionJobState.CANCELLED, PdfConversionJobState.INTERRUPTED, PdfConversionJobState.PAUSED, PdfConversionJobState.QUEUED)
+                    else setOf(PdfConversionJobState.FAILED, PdfConversionJobState.INTERRUPTED, PdfConversionJobState.PAUSED, PdfConversionJobState.QUEUED)
+                if (existing.status !in allowed || existing.runnerToken != null) return@withLibraryOperation null
                 check(dao.findLibrary(existing.libraryId) != null) { "The saved destination library no longer exists." }
                 val snapshot = checkedPdfSnapshot(existing)
                 validatePdfSnapshot(snapshot, existing.sourceSize)
                 check(sha256(snapshot) == existing.inputHash) { "The saved PDF snapshot failed its integrity check." }
+                if (password != null) {
+                    val store = com.paperlight.reader.data.pdf.PdfPasswordStore(context)
+                    if (password.isEmpty()) store.remove(id) else store.save(id, password)
+                }
                 dao.resumePdfConversionJob(id, System.currentTimeMillis(), retry)
             }
             job?.let { activatePdfJob(it) }
@@ -542,6 +556,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
             job
         } ?: return@withContext false
         PdfConversionRecoveryWorker.cancel(context, id)
+        com.paperlight.reader.data.pdf.PdfPasswordStore(context).remove(id)
         pdfSnapshotFile(removed).delete()
         pdfConversionCheckpointDirectory(removed).deleteRecursively()
         pdfConversionTempOutput(removed).delete()

@@ -19,7 +19,8 @@ internal object NovelPingChapterArchive {
 
     /** Resolve every archive anchor against the book page; selectors from the static TOC do not apply here. */
     fun extractLinks(archive: Document, bookUri: URI): List<Pair<String, String?>> {
-        val candidates = archive.select("a[href]").mapNotNull { anchor ->
+        val template = archive.selectFirst("template[data-chapter-item-template]")
+        val candidates = (template ?: archive).select("a[href]").mapNotNull { anchor ->
             val href = anchor.attr("href").trim()
             val uri = runCatching { bookUri.resolve(URI(href)).normalize() }.getOrNull() ?: return@mapNotNull null
             if (!uri.scheme.equals(bookUri.scheme, true) || uri.host?.equals(bookUri.host, true) != true ||
@@ -28,10 +29,13 @@ internal object NovelPingChapterArchive {
                 return@mapNotNull null
             }
             if (uri.path == bookUri.path && uri.query == bookUri.query) return@mapNotNull null
-            val label = anchor.text().replace('\u00a0', ' ').replace(Regex("\\s+"), " ").trim()
+            if (template != null && !uri.path.startsWith(bookUri.path.trimEnd('/') + "/")) return@mapNotNull null
+            val label = (anchor.selectFirst(".chapter-title")?.text() ?: anchor.text()).replace('\u00a0', ' ').replace(Regex("\\s+"), " ").trim()
                 .take(160).takeIf(String::isNotBlank) ?: return@mapNotNull null
             uri.toString() to label
         }.distinctBy { it.first }
+
+        if (template != null) return candidates
 
         val chapterHint = Regex("chapter|chap\\.?|episode|ep\\.?|part|volume|第.{0,8}[章話回卷]", RegexOption.IGNORE_CASE)
         val hinted = candidates.filter { (url, label) ->

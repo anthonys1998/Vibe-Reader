@@ -39,6 +39,7 @@ class PdfConversionRunner(private val context: Context, private val repository: 
                     fallbackTitle = job.sourceName.substringBeforeLast('.', job.sourceName),
                     mode = mode,
                     checkpointDirectory = checkpointDirectory,
+                    password = PdfPasswordStore(context).read(job.id),
                     shouldStop = {
                         val current = repository.pdfConversionJobById(job.id)
                             ?: throw CancellationException("This PDF conversion job no longer exists.")
@@ -76,6 +77,7 @@ class PdfConversionRunner(private val context: Context, private val repository: 
                         fallbackPageNumbers = result.fallbackPageNumbers,
                     )
                     imported.exceptionOrNull()?.let { throw it }
+                    PdfPasswordStore(context).remove(job.id)
                 }
                 is PdfConversionResult.Paused -> {
                     require(result.inputSha256 == job.inputHash) { "The saved PDF snapshot failed its integrity check." }
