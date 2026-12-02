@@ -31,7 +31,11 @@ class PdfConversionRunner(private val context: Context, private val repository: 
         try {
             val snapshot = repository.pdfConversionInputFile(job)
             val checkpointDirectory = repository.pdfConversionCheckpointDirectory(job)
-            val mode = PdfEpubMode.valueOf(job.mode)
+            val mode = when (job.mode) {
+                "REFLOW" -> PdfEpubMode.Text
+                "IMAGES" -> PdfEpubMode.Images
+                else -> PdfEpubMode.valueOf(job.mode)
+            }
             val result = withContext(Dispatchers.IO) {
                 PdfEpubConverter(context).convertResumable(
                     inputSnapshot = snapshot,

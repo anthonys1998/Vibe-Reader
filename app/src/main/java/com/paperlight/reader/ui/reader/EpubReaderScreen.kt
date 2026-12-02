@@ -1541,7 +1541,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  }
  function reveal(range, inset=.2){
    cancelMotion();
-   const rect=Array.from(range.getClientRects()).find(rect=>rect.width>0&&rect.height>0);
+   const rect=Array.from(range.getClientRects()).find(rect=>rect.height>0);
    if(!rect) return;
    const frame=viewport.getBoundingClientRect();
    if(scrolling){

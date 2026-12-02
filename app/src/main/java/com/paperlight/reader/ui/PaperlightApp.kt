@@ -228,8 +228,9 @@ private fun PaperlightAppContent(
     var pendingPdfBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPdfDisplayName by rememberSaveable { mutableStateOf("") }
     var pendingPdfTitle by rememberSaveable { mutableStateOf("") }
-    var pdfConversionMode by rememberSaveable { mutableStateOf(PdfEpubMode.Text) }
+    var pdfConversionMode by rememberSaveable { mutableStateOf(PdfEpubMode.Images) }
     var pdfConversionPassword by remember { mutableStateOf("") }
+    var usePdfPassword by remember { mutableStateOf(false) }
     var novelUrl by remember { mutableStateOf("") }
     var converterSourceId by remember { mutableStateOf<String?>(null) }
     var converterSourceBaseUrl by remember { mutableStateOf<String?>(null) }
@@ -358,19 +359,23 @@ private fun PaperlightAppContent(
     }
 
     fun choosePdf(sourceUri: String, displayName: String) {
+        usePdfPassword = false
+        pdfConversionPassword = ""
         pendingPdfUri = sourceUri
         pendingPdfBookId = null
         pendingPdfDisplayName = displayName
         pendingPdfTitle = displayName.substringBeforeLast('.', displayName)
-        pdfConversionMode = PdfEpubMode.Text
+        pdfConversionMode = PdfEpubMode.Images
     }
 
     fun chooseLibraryPdf(book: BookEntity) {
+        usePdfPassword = false
+        pdfConversionPassword = ""
         pendingPdfUri = null
         pendingPdfBookId = book.id
         pendingPdfDisplayName = book.fileName
         pendingPdfTitle = book.title
-        pdfConversionMode = PdfEpubMode.Text
+        pdfConversionMode = PdfEpubMode.Images
     }
 
     fun openExternalBook(file: ExternalBookFile) {
@@ -957,19 +962,26 @@ private fun PaperlightAppContent(
 
     if (pagerState.settledPage == 0 && (pendingPdfUri != null || pendingPdfBookId != null)) {
         AlertDialog(
-            onDismissRequest = { pendingPdfUri = null; pendingPdfBookId = null; pdfConversionPassword = "" },
+            onDismissRequest = { pendingPdfUri = null; pendingPdfBookId = null; pdfConversionPassword = ""; usePdfPassword = false },
             title = { Text("Convert PDF to EPUB") },
             text = {
                 Column {
                     Text(pendingPdfTitle, style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(value = pdfConversionPassword, onValueChange = { pdfConversionPassword = it },
-                        label = { Text("PDF password (if required)") }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                    PdfEpubMode.entries.forEach { mode ->
-                        val label = if (mode == PdfEpubMode.Text) "Reflowable text + OCR" else "Page images"
+                    Row(Modifier.fillMaxWidth().clickable { usePdfPassword = !usePdfPassword; if (!usePdfPassword) pdfConversionPassword = "" },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = usePdfPassword, onCheckedChange = { usePdfPassword = it; if (!it) pdfConversionPassword = "" })
+                        Text("Use a password")
+                    }
+                    if (usePdfPassword) {
+                        OutlinedTextField(value = pdfConversionPassword, onValueChange = { pdfConversionPassword = it },
+                            label = { Text("PDF password") }, singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                    }
+                    listOf(PdfEpubMode.Images, PdfEpubMode.Text).forEach { mode ->
+                        val label = if (mode == PdfEpubMode.Text) "Reflowable text + OCR" else "Original pages (recommended)"
                         val detail = if (mode == PdfEpubMode.Text) "Extracts selectable text and OCRs scanned pages. Complex layouts may still read out of order."
-                            else "Preserves the page layout as images, without selectable text."
+                            else "Keeps every PDF page, including contents, as one EPUB page. Text is not selectable."
                         Row(
                             Modifier.fillMaxWidth().clickable { pdfConversionMode = mode }.padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -991,13 +1003,14 @@ private fun PaperlightAppContent(
                         viewModel.enqueuePdfConversion(Uri.parse(sourceUri), pendingPdfDisplayName, pdfConversionMode, activeLibraryId ?: "default", pdfConversionPassword)
                     }
                     pdfConversionPassword = ""
+                    usePdfPassword = false
                     pendingPdfUri = null
                     pendingPdfBookId = null
                     selectedBooks = emptySet()
                     showPdfConversionJobs = true
                 }) { Text("Convert and add") }
             },
-            dismissButton = { TextButton(onClick = { pendingPdfUri = null; pendingPdfBookId = null; pdfConversionPassword = "" }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { pendingPdfUri = null; pendingPdfBookId = null; pdfConversionPassword = ""; usePdfPassword = false }) { Text("Cancel") } },
         )
     }
     if (showStatistics) ReadingStatisticsDialog(books) { showStatistics = false }

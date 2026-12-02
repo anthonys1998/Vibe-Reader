@@ -5,11 +5,11 @@ const {join}=require('node:path');
 const vm=require('node:vm');
 const assert=require('node:assert/strict');
 const source=readFileSync(join(__dirname,'../app/src/main/java/com/paperlight/reader/ui/reader/EpubReaderScreen.kt'),'utf8');
-function reader({flip=true, overflow=1452, initialFraction=0, chapterIndex=4, lastChapterIndex=8, entryDirection=0, scrolling=false, reduced=false, reduceMotionSetting=false, chapterText=[], sectionLeft=null, largeChapter=false, appearance=null}={}){
+function reader({flip=true, overflow=1452, initialFraction=0, chapterIndex=4, lastChapterIndex=8, entryDirection=0, scrolling=false, reduced=false, reduceMotionSetting=false, chapterText=[], sectionLeft=null, sectionWidth=20, largeChapter=false, appearance=null}={}){
   let script=source.split('): String = """')[1].split('""".trimIndent()')[0];
   script=script.replace(/\$\{when \(themeMode\)[\s\S]*?\}\}/g,"'white'")
     .replaceAll("${'$'}",'$');
-  for(const [key,value] of Object.entries({fontScale:1,scrollMode:scrolling,widthPx:360,heightPx:600,flip,reduceMotion:reduceMotionSetting,chapterIndex,initialFraction,lastChapterIndex,entryDirection}))
+  for(const [key,value] of Object.entries({fontScale:1,scrollMode:scrolling,widthPx:360,heightPx:600,flip,eInkMode:false,reduceMotion:reduceMotionSetting,chapterIndex,initialFraction,lastChapterIndex,entryDirection}))
     script=script.replaceAll('${'+key+'}',String(value)).replaceAll('$'+key,String(value));
   const events={},docEvents={},reports=[],turns=[],animations=[],effects=[],timeline=[],taps=[],selections=[],misses=[];
   let now=0, selected=null;
@@ -30,7 +30,7 @@ function reader({flip=true, overflow=1452, initialFraction=0, chapterIndex=4, la
   const body=element();body.firstChild=null;
   const nodes=chapterText.map(([data,left],i)=>({data,left,length:data.length,nodeType:3,
     parentElement:{closest(selector){return selector.startsWith('script')?null:i;}}}));
-  const section=sectionLeft===null?null:{getClientRects(){return [{left:sectionLeft,top:200,width:20,height:20}];}};
+  const section=sectionLeft===null?null:{getClientRects(){return [{left:sectionLeft,top:200,width:sectionWidth,height:20}];}};
   const highlights=new Map();
   function range(){
     return {selectNodeContents(node){this.startContainer=node;this.startOffset=0;this.endContainer=node;this.endOffset=node.length;},
@@ -218,6 +218,9 @@ function reader({flip=true, overflow=1452, initialFraction=0, chapterIndex=4, la
     target:{closest:()=>({getAttribute:()=>"#section%202"})},preventDefault(){},
   });
   assert.equal(anchored.viewport.scrollLeft,720);
+  const pageAnchor=reader({sectionLeft:740,sectionWidth:0});
+  pageAnchor.window.paperlightAnchor('section 2');
+  assert.equal(pageAnchor.viewport.scrollLeft,720,'empty PDF page anchors remain navigable');
   anchored.window.paperlightSetAppearance({size:1.4,lineHeight:1.9,margins:30,font:'sans-serif',alignment:'start'});
   assert.equal(anchored.viewport.scrollLeft,720);
   const savedAppearance={size:1.2,lineHeight:1.9,margins:30,font:'sans-serif',alignment:'start',texture:'linen'};

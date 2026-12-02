@@ -1,6 +1,7 @@
 package com.paperlight.reader.data.pdf
 
 import android.content.Context
+import android.graphics.Bitmap
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -197,7 +198,7 @@ class PdfReflowEngineTest {
     fun encryptedPdfWithoutExtractionPermissionFailsBeforeImagesRendering() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)
-        val input = createEncryptedPdf(userPassword = "", allowExtraction = false)
+        val input = createEncryptedPdf(userPassword = "", allowExtraction = false, allowPrinting = false)
         val message = try {
             PdfReflowEngine(context).convert(
                 input, File(temporaryFolder.root, "restricted.epub"), "Restricted", "Images",
@@ -208,6 +209,111 @@ class PdfReflowEngineTest {
             failure.message.orEmpty()
         }
         assertTrue(message.contains("security settings do not allow content extraction"))
+    }
+
+    @Test
+    fun printableButExtractionRestrictedPdfAllowsOnlyImages() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createEncryptedPdf(userPassword = "", allowExtraction = false, allowPrinting = true)
+        val engine = PdfReflowEngine(context)
+        val textFailure = runCatching {
+            engine.convert(input, File(temporaryFolder.root, "denied.epub"), "Restricted", "Text",
+                File(temporaryFolder.root, "denied-checkpoint"), { null }, { _, _, _ -> })
+        }.exceptionOrNull()
+        assertTrue(textFailure is IllegalArgumentException)
+        assertTrue(textFailure?.message.orEmpty().contains("Start a new conversion with Original pages"))
+        val output = File(temporaryFolder.root, "printable.epub")
+        val result = engine.convert(input, output, "Restricted", "Images",
+            File(temporaryFolder.root, "printable-checkpoint"), { null }, { _, _, _ -> })
+        assertTrue(result is PdfConversionResult.Completed)
+        ZipFile(output).use { zip ->
+            assertTrue(zip.getEntry("EPUB/page-1.jpg") != null)
+            val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+            assertTrue(!chapter.contains("Encrypted text extraction"))
+        }
+    }
+
+    @Test
+    fun stalePasswordDoesNotPreventOpeningEmptyPasswordPdf() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createEncryptedPdf(userPassword = "", allowExtraction = true)
+        val result = PdfReflowEngine(context).convert(input, File(temporaryFolder.root, "stale.epub"), "Open", "Text",
+            File(temporaryFolder.root, "stale-checkpoint"), { null }, { _, _, _ -> }, password = "wrong")
+        assertTrue(result is PdfConversionResult.Completed)
+    }
+
+    @Test
+    fun rendererFallsBackAfterPlatformSecurityFailure() {
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        var closed = false
+        val platform = object : PdfReflowEngine.PdfPageRendererHandle {
+            override fun render(number: Int, maxWidth: Int, maxHeight: Int): Bitmap = throw SecurityException("password")
+            override fun close() { closed = true }
+        }
+        val fallback = object : PdfReflowEngine.PdfPageRendererHandle {
+            override fun render(number: Int, maxWidth: Int, maxHeight: Int): Bitmap = bitmap
+            override fun close() = Unit
+        }
+        PdfReflowEngine.FallbackRendererHandle(fallback) { platform }.use { renderer ->
+            assertTrue(renderer.render(1, 1, 1) === bitmap)
+            assertTrue(renderer.render(1, 1, 1) === bitmap)
+            assertTrue(closed)
+        }
+        bitmap.recycle()
+    }
+
+    @Test
+    fun originalPagesPreserveContentsAndBookmarkOrder() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 3) { document, pages ->
+            drawLine(document, pages[0], "Contents: Chapter One on page 2", 700f)
+            drawLine(document, pages[1], "Chapter One", 700f)
+            drawLine(document, pages[2], "Last page", 700f)
+            document.documentCatalog.documentOutline = PDDocumentOutline().apply {
+                addLast(PDOutlineItem().apply {
+                    title = "Chapter One"
+                    destination = PDPageFitDestination().apply { page = pages[1] }
+                })
+            }
+        }
+        val protectedInput = File(temporaryFolder.root, "original-owner-protected.pdf")
+        PDDocument.load(input).use { document ->
+            document.protect(StandardProtectionPolicy("owner-password", "", AccessPermission()).apply { encryptionKeyLength = 128 })
+            document.save(protectedInput)
+        }
+        val output = File(temporaryFolder.root, "original.epub")
+        val result = PdfReflowEngine(context).convert(protectedInput, output, "Original", "Images",
+            File(temporaryFolder.root, "original-checkpoint"), { null }, { _, _, _ -> })
+        assertEquals(listOf(1, 2, 3), (result as PdfConversionResult.Completed).fallbackPageNumbers)
+        ZipFile(output).use { zip ->
+            val opf = zip.getInputStream(zip.getEntry("EPUB/book.opf")).bufferedReader().use { it.readText() }
+            assertEquals(3, Regex("<itemref ").findAll(opf).count())
+            assertTrue(opf.indexOf("idref=\"chapter1\"") < opf.indexOf("idref=\"chapter2\""))
+            assertTrue(opf.indexOf("idref=\"chapter2\"") < opf.indexOf("idref=\"chapter3\""))
+            for (page in 1..3) {
+                assertTrue(zip.getEntry("EPUB/page-$page.jpg") != null)
+                val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-000$page.xhtml")).bufferedReader().use { it.readText() }
+                assertTrue(chapter.contains("src=\"page-$page.jpg\""))
+                assertTrue(chapter.contains("id=\"pdf-page-$page\""))
+            }
+            val nav = zip.getInputStream(zip.getEntry("EPUB/nav.xhtml")).bufferedReader().use { it.readText() }
+            assertTrue(nav.contains("href=\"chapter-0002.xhtml#pdf-page-2\">Chapter One"))
+        }
+    }
+
+    @Test
+    fun lowQualityPrintPermissionDoesNotPermitImageConversion() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createEncryptedPdf(userPassword = "", allowExtraction = false, allowPrinting = true, allowFaithfulPrinting = false)
+        val failure = runCatching {
+            PdfReflowEngine(context).convert(input, File(temporaryFolder.root, "low-quality.epub"), "Restricted", "Images",
+                File(temporaryFolder.root, "low-quality-checkpoint"), { null }, { _, _, _ -> })
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException)
     }
 
     @Test
@@ -259,12 +365,16 @@ class PdfReflowEngineTest {
         return file
     }
 
-    private fun createEncryptedPdf(userPassword: String, allowExtraction: Boolean): File {
+    private fun createEncryptedPdf(userPassword: String, allowExtraction: Boolean, allowPrinting: Boolean = true, allowFaithfulPrinting: Boolean = allowPrinting): File {
         val file = File(temporaryFolder.root, "encrypted-${System.nanoTime()}.pdf")
         PDDocument().use { document ->
             val page = PDPage(PDRectangle.LETTER).also(document::addPage)
             drawLine(document, page, "Encrypted text extraction is allowed and should remain readable.", 700f)
-            val permission = AccessPermission().apply { setCanExtractContent(allowExtraction) }
+            val permission = AccessPermission().apply {
+                setCanExtractContent(allowExtraction)
+                setCanPrint(allowPrinting)
+                setCanPrintFaithful(allowFaithfulPrinting)
+            }
             val protection = StandardProtectionPolicy("owner-password", userPassword, permission).apply { encryptionKeyLength = 128 }
             document.protect(protection)
             document.save(file)

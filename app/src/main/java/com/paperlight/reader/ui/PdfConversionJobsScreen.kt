@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.paperlight.reader.data.PdfConversionJobEntity
 import com.paperlight.reader.data.PdfConversionJobState
 import com.paperlight.reader.data.PdfEpubMode
+import com.paperlight.reader.data.pdf.PDF_PASSWORD_ERROR
 
 private val pdfActiveStatuses = setOf(PdfConversionJobState.QUEUED, PdfConversionJobState.RUNNING,
     PdfConversionJobState.PAUSE_REQUESTED, PdfConversionJobState.CANCEL_REQUESTED)
@@ -107,7 +108,7 @@ internal fun PdfConversionJobsScreen(
                             viewModel = viewModel,
                             onDetails = { detailsJobId = job.id },
                             onRemove = { removeJobId = job.id },
-                            onRetry = { if (job.error?.contains("password", ignoreCase = true) == true) retryJobId = job.id else viewModel.retryPdfConversionJob(job.id) },
+                            onRetry = { if (job.error == PDF_PASSWORD_ERROR) retryJobId = job.id else viewModel.retryPdfConversionJob(job.id) },
                             onOpenBook = onOpenBook,
                         )
                     }
@@ -251,7 +252,7 @@ private fun displayPdfStatus(status: String): String = status.lowercase().replac
 
 private fun displayPdfMode(mode: String): String = when (mode) {
     PdfEpubMode.Text.name, "REFLOW" -> "Reflow + OCR"
-    PdfEpubMode.Images.name, "IMAGES" -> "Page images"
+    PdfEpubMode.Images.name, "IMAGES" -> "Original pages"
     else -> mode
 }
 

@@ -41,6 +41,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+internal const val PDF_PASSWORD_ERROR = "The PDF password is missing or incorrect. Retry with the correct password."
+
 /** Independent offline PDF extraction, OCR, reflow and EPUB packaging pipeline. */
 internal class PdfReflowEngine(private val context: Context) {
     companion object {
@@ -71,14 +73,30 @@ internal class PdfReflowEngine(private val context: Context) {
         currentCoroutineContext().ensureActive()
         onCheckpointProgress(PdfConversionStage.SnapshotValidation, 0, 0)
         PDFBoxResourceLoader.init(context.applicationContext)
+        fun load(credential: String): PDDocument = PDDocument.load(
+            inputSnapshot, credential, MemoryUsageSetting.setupTempFileOnly().setTempDir(context.cacheDir),
+        )
         val pdf = try {
-            PDDocument.load(inputSnapshot, password, MemoryUsageSetting.setupTempFileOnly().setTempDir(context.cacheDir))
+            load(password)
         } catch (_: InvalidPasswordException) {
-            error("The PDF password is missing or incorrect. Retry with the correct password.")
+            // A previously supplied password may belong to another file or attempt. An empty
+            // user password still opens owner-protected PDFs without requesting a credential.
+            if (password.isEmpty()) error(PDF_PASSWORD_ERROR)
+            try {
+                load("")
+            } catch (_: InvalidPasswordException) {
+                error(PDF_PASSWORD_ERROR)
+            }
         }
         pdf.use { document ->
-            require(!document.isEncrypted || document.currentAccessPermission.canExtractContent()) {
-                "This PDF's security settings do not allow content extraction. Ask the owner for an unrestricted copy."
+            val permission = document.currentAccessPermission
+            require(!document.isEncrypted || permission.canExtractContent() ||
+                (mode == "Images" && permission.canPrint() && permission.canPrintFaithful())) {
+                if (mode == "Text" && permission.canPrint() && permission.canPrintFaithful()) {
+                    "This PDF's security settings do not allow content extraction. Start a new conversion with Original pages."
+                } else {
+                    "This PDF's security settings do not allow content extraction or the requested image conversion. Ask the owner for an appropriately permitted copy."
+                }
             }
             val totalPages = document.numberOfPages
             require(totalPages > 0) { "This PDF has no pages." }
@@ -94,7 +112,7 @@ internal class PdfReflowEngine(private val context: Context) {
             fun renderer(): PdfPageRendererHandle = rendererHandle ?: if (document.isEncrypted) {
                 PdfBoxRendererHandle(document)
             } else {
-                PdfRendererHandle(inputSnapshot)
+                FallbackRendererHandle(inputSnapshot, document)
             }.also { rendererHandle = it }
             try {
                 for (number in 1..totalPages) {
@@ -581,7 +599,7 @@ internal class PdfReflowEngine(private val context: Context) {
         val path: String get() = "EPUB/$fileName"
     }
 
-    private interface PdfPageRendererHandle : AutoCloseable {
+    internal interface PdfPageRendererHandle : AutoCloseable {
         fun render(number: Int, maxWidth: Int, maxHeight: Int): Bitmap
     }
 
@@ -610,6 +628,38 @@ internal class PdfReflowEngine(private val context: Context) {
         override fun close() {
             renderer.close()
             descriptor.close()
+        }
+    }
+
+    // Android's renderer can reject PDFs already opened successfully by PDFBox, including
+    // documents with security features it does not support. Preserve the authorized document
+    // and use it as a fallback, rather than reporting an unrelated password failure.
+    internal class FallbackRendererHandle(
+        private val fallback: PdfPageRendererHandle,
+        createPlatform: () -> PdfPageRendererHandle,
+    ) : PdfPageRendererHandle {
+        constructor(source: File, document: PDDocument) : this(PdfBoxRendererHandle(document), { PdfRendererHandle(source) })
+
+        private var platform: PdfPageRendererHandle? = try {
+            createPlatform()
+        } catch (_: Exception) {
+            null
+        }
+
+        override fun render(number: Int, maxWidth: Int, maxHeight: Int): Bitmap {
+            val active = platform ?: return fallback.render(number, maxWidth, maxHeight)
+            return try {
+                active.render(number, maxWidth, maxHeight)
+            } catch (_: Exception) {
+                platform = null
+                runCatching { active.close() }
+                fallback.render(number, maxWidth, maxHeight)
+            }
+        }
+
+        override fun close() {
+            platform?.close()
+            fallback.close()
         }
     }
 
