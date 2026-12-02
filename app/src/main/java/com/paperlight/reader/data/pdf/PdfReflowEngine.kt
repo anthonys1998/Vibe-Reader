@@ -14,6 +14,7 @@ import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.font.PDFont
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.rendering.ImageType
 import com.tom_roush.pdfbox.rendering.PDFRenderer as PdfBoxRenderer
@@ -89,15 +90,6 @@ internal class PdfReflowEngine(private val context: Context) {
             }
         }
         pdf.use { document ->
-            val permission = document.currentAccessPermission
-            require(!document.isEncrypted || permission.canExtractContent() ||
-                (mode == "Images" && permission.canPrint() && permission.canPrintFaithful())) {
-                if (mode == "Text" && permission.canPrint() && permission.canPrintFaithful()) {
-                    "This PDF's security settings do not allow content extraction. Start a new conversion with Original pages."
-                } else {
-                    "This PDF's security settings do not allow content extraction or the requested image conversion. Ask the owner for an appropriately permitted copy."
-                }
-            }
             val totalPages = document.numberOfPages
             require(totalPages > 0) { "This PDF has no pages." }
             val checkpoint = PdfEpubCheckpointStore(checkpointDirectory, inputHash, mode, totalPages)
@@ -117,7 +109,8 @@ internal class PdfReflowEngine(private val context: Context) {
             try {
                 for (number in 1..totalPages) {
                         currentCoroutineContext().ensureActive()
-                        if (!checkpoint.hasPage(number)) {
+                        val alreadyCheckpointed = checkpoint.hasPage(number)
+                        if (!alreadyCheckpointed) {
                             requestedStop(shouldStop)?.let { return@withContext stopResult(it, inputHash) }
                             val page = document.getPage(number - 1)
                             val crop = page.cropBox
@@ -127,7 +120,6 @@ internal class PdfReflowEngine(private val context: Context) {
                             var lines = if (mode == "Text") extractPage(document, number) else emptyList()
                             var usedOcr = false
                             if (mode == "Text" && lines.sumOf { it.text.length } < MIN_TEXT_CHARS) {
-                                onCheckpointProgress(PdfConversionStage.OCR, number - 1, totalPages)
                                 val recognized = try {
                                     val activeRecognizer = recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also { recognizer = it }
                                     recognizePage(renderer(), number, width, height, activeRecognizer)
@@ -164,7 +156,9 @@ internal class PdfReflowEngine(private val context: Context) {
                             }
                         }
                         val record = checkpoint.readPage(number)
-                        onCheckpointProgress(if (record.usedOcr) PdfConversionStage.OCR else PdfConversionStage.Extracting, number, totalPages)
+                        if (!alreadyCheckpointed) {
+                            onCheckpointProgress(if (record.usedOcr) PdfConversionStage.OCR else PdfConversionStage.Extracting, number, totalPages)
+                        }
                         requestedStop(shouldStop)?.let { return@withContext stopResult(it, inputHash) }
                 }
             } finally {
@@ -207,28 +201,72 @@ internal class PdfReflowEngine(private val context: Context) {
     internal fun extractPage(document: PDDocument, number: Int): List<PdfTextLine> {
         val lines = mutableListOf<PdfTextLine>()
         var totalChars = 0
+        val fontStyles = IdentityHashMap<PDFont, Pair<Boolean, Boolean>>()
         val stripper = object : PDFTextStripper() {
+            private val lineText = StringBuilder()
+            private val linePositions = mutableListOf<TextPosition>()
+            private val lineStyles = mutableListOf<PdfTextStyleRange>()
+
             override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
-                val clean = text.trim().take(PdfEpubCheckpointStore.MAX_LINE_CHARS).replace(Regex("\\s+"), " ")
-                if (clean.isEmpty()) return
-                require(lines.size < PdfEpubCheckpointStore.MAX_LINES_PER_PAGE) { "PDF page $number contains too many text lines." }
-                totalChars += clean.length
-                require(totalChars <= 1_500_000) { "PDF page $number contains too much text." }
-                val positions = textPositions.filter { !it.unicode.isNullOrBlank() }
-                val x = positions.minOfOrNull { it.xDirAdj } ?: return
-                val y = positions.minOfOrNull { it.yDirAdj } ?: return
-                val sortedPositions = positions.sortedBy { it.xDirAdj }
-                val maxHorizontalGap = sortedPositions.zipWithNext().maxOfOrNull { (left, right) ->
-                    (right.xDirAdj - (left.xDirAdj + left.widthDirAdj)).coerceAtLeast(0f)
-                } ?: 0f
-                lines += PdfTextLine(
-                    clean.take(PdfEpubCheckpointStore.MAX_LINE_CHARS),
-                    x,
-                    y,
-                    positions.maxOfOrNull { it.xDirAdj + it.widthDirAdj }?.minus(x)?.coerceAtLeast(0f) ?: 0f,
-                    positions.map { it.fontSizeInPt }.average().toFloat().takeIf { it.isFinite() } ?: 0f,
-                    maxHorizontalGap,
-                )
+                val base = lineText.length
+                lineText.append(text)
+                linePositions.addAll(textPositions.filter { !it.unicode.isNullOrBlank() })
+                var cursor = 0
+                for (position in textPositions) {
+                    val glyph = position.unicode ?: continue
+                    val index = text.indexOf(glyph, cursor)
+                    if (index < 0) continue
+                    cursor = index + glyph.length
+                    val font = position.font
+                    val (bold, italic) = if (font == null) false to false else fontStyles.getOrPut(font) {
+                        val name = font.name.orEmpty().lowercase()
+                        val descriptor = font.fontDescriptor
+                        (name.contains("bold") || name.contains("black") || name.contains("heavy") ||
+                            (descriptor?.fontWeight ?: 0f) >= 700f) to
+                            (name.contains("italic") || name.contains("oblique") || descriptor?.isItalic == true)
+                    }
+                    if (bold || italic) {
+                        val previous = lineStyles.lastOrNull()
+                        if (previous != null && previous.end == base + index && previous.bold == bold && previous.italic == italic) {
+                            lineStyles[lineStyles.lastIndex] = previous.copy(end = base + cursor)
+                        } else {
+                            lineStyles += PdfTextStyleRange(base + index, base + cursor, bold, italic)
+                        }
+                    }
+                }
+            }
+
+            override fun writeWordSeparator() { lineText.append(' ') }
+            override fun writeLineSeparator() { flushLine() }
+
+            fun flushLine() {
+                val raw = lineText.toString()
+                val start = raw.indexOfFirst { !it.isWhitespace() }
+                val end = raw.indexOfLast { !it.isWhitespace() } + 1
+                if (start >= 0 && linePositions.isNotEmpty()) {
+                    val limit = minOf(end, start + PdfEpubCheckpointStore.MAX_LINE_CHARS)
+                    val clean = raw.substring(start, limit)
+                    require(lines.size < PdfEpubCheckpointStore.MAX_LINES_PER_PAGE) { "PDF page $number contains too many text lines." }
+                    totalChars += clean.length
+                    require(totalChars <= 1_500_000) { "PDF page $number contains too much text." }
+                    val x = linePositions.minOf { it.xDirAdj }
+                    val positions = linePositions.sortedBy { it.xDirAdj }
+                    val gap = positions.zipWithNext().maxOfOrNull { (left, right) ->
+                        (right.xDirAdj - (left.xDirAdj + left.widthDirAdj)).coerceAtLeast(0f)
+                    } ?: 0f
+                    val styles = lineStyles.mapNotNull { style ->
+                        val from = maxOf(style.start, start)
+                        val to = minOf(style.end, limit)
+                        if (from < to) style.copy(start = from - start, end = to - start) else null
+                    }
+                    lines += PdfTextLine(clean, x, linePositions.minOf { it.yDirAdj },
+                        linePositions.maxOf { it.xDirAdj + it.widthDirAdj } - x,
+                        linePositions.map { it.fontSizeInPt }.average().toFloat().takeIf { it.isFinite() } ?: 0f,
+                        gap, styles)
+                }
+                lineText.setLength(0)
+                linePositions.clear()
+                lineStyles.clear()
             }
         }.apply {
             setSortByPosition(true)
@@ -236,6 +274,7 @@ internal class PdfReflowEngine(private val context: Context) {
             endPage = number
         }
         stripper.writeText(document, java.io.Writer.nullWriter())
+        stripper.flushLine()
         return lines.sortedWith(compareBy<PdfTextLine> { it.y }.thenBy { it.x })
     }
 
@@ -256,12 +295,12 @@ internal class PdfReflowEngine(private val context: Context) {
             val result = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)))
             val xRatio = pageWidth / bitmap.width.toFloat()
             val yRatio = pageHeight / bitmap.height.toFloat()
-            return result.textBlocks.flatMap { it.lines }.mapNotNull { line ->
+            return result.textBlocks.flatMapIndexed { blockIndex, block -> block.lines.mapNotNull { line ->
                 val box = line.boundingBox ?: return@mapNotNull null
                 val text = line.text.trim().take(PdfEpubCheckpointStore.MAX_LINE_CHARS)
                 if (text.isBlank()) return@mapNotNull null
-                PdfTextLine(text, box.left * xRatio, box.top * yRatio, box.width() * xRatio, box.height() * yRatio)
-            }.sortedWith(compareBy<PdfTextLine> { it.y }.thenBy { it.x })
+                PdfTextLine(text, box.left * xRatio, box.top * yRatio, box.width() * xRatio, box.height() * yRatio, ocrBlock = blockIndex)
+            } }.sortedWith(compareBy<PdfTextLine> { it.y }.thenBy { it.x })
         } finally {
             bitmap.recycle()
         }
@@ -333,6 +372,7 @@ internal class PdfReflowEngine(private val context: Context) {
                     var activeSection: EpubSection? = null
                     var pendingParagraph: StringBuilder? = null
                     val pendingPageAnchors = mutableListOf<Pair<Int, Int>>()
+                    val pendingStyles = mutableListOf<PdfTextStyleRange>()
                     var pendingX = 0f
                     var pendingLastLine = ""
                     var pageAnchorWritten = false
@@ -343,17 +383,33 @@ internal class PdfReflowEngine(private val context: Context) {
                         val pending = pendingParagraph ?: return
                         if (pending.isNotEmpty()) {
                             zip.write("<p>".toByteArray(Charsets.UTF_8))
-                            var offset = 0
-                            pendingPageAnchors.sortedBy { it.first }.forEach { (position, page) ->
-                                val safePosition = position.coerceIn(offset, pending.length)
-                                zip.write(xml(pending.substring(offset, safePosition)).toByteArray(Charsets.UTF_8))
-                                writePageAnchor(page)
-                                offset = safePosition
+                            // Extraction and checkpoint validation keep ranges ordered and non-overlapping.
+                            // Walk both streams once, splitting text at style and page boundaries.
+                            var position = 0
+                            var styleIndex = 0
+                            var anchorIndex = 0
+                            while (position <= pending.length) {
+                                while (anchorIndex < pendingPageAnchors.size && pendingPageAnchors[anchorIndex].first <= position) {
+                                    writePageAnchor(pendingPageAnchors[anchorIndex++].second)
+                                }
+                                while (styleIndex < pendingStyles.size && pendingStyles[styleIndex].end <= position) styleIndex++
+                                if (position == pending.length) break
+                                val style = pendingStyles.getOrNull(styleIndex)
+                                val active = style != null && style.start <= position && style.end > position
+                                val styleBoundary = if (active) style.end else style?.start ?: pending.length
+                                val anchorBoundary = pendingPageAnchors.getOrNull(anchorIndex)?.first ?: pending.length
+                                val end = minOf(pending.length, styleBoundary.coerceAtLeast(position + 1), anchorBoundary.coerceAtLeast(position + 1))
+                                if (active && style.bold) zip.write("<strong>".toByteArray(Charsets.UTF_8))
+                                if (active && style.italic) zip.write("<em>".toByteArray(Charsets.UTF_8))
+                                zip.write(xml(pending.substring(position, end)).toByteArray(Charsets.UTF_8))
+                                if (active && style.italic) zip.write("</em>".toByteArray(Charsets.UTF_8))
+                                if (active && style.bold) zip.write("</strong>".toByteArray(Charsets.UTF_8))
+                                position = end
                             }
-                            zip.write(xml(pending.substring(offset).trim()).toByteArray(Charsets.UTF_8))
                             zip.write("</p>".toByteArray(Charsets.UTF_8))
                         }
                         pendingPageAnchors.clear()
+                        pendingStyles.clear()
                         pendingParagraph = null
                     }
                     fun closeSection() {
@@ -369,8 +425,9 @@ internal class PdfReflowEngine(private val context: Context) {
                         sections += section
                         activeSection = section
                         val viewport = if (mode == "Images") "<meta name=\"viewport\" content=\"width=${page.width.roundToInt().coerceAtLeast(1)},height=${page.height.roundToInt().coerceAtLeast(1)}\"/>" else ""
-                        val body = if (mode == "Images") "<body style=\"margin:0;padding:0;\">" else "<body><h1>${xml(sectionTitle)}</h1>"
-                        val html = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"${xml(language)}\"><head><title>${xml(sectionTitle)}</title><meta charset=\"UTF-8\"/>$viewport</head>$body"
+                        val body = if (mode == "Images") "<body style=\"margin:0;padding:0;width:${page.width.roundToInt().coerceAtLeast(1)}px;height:${page.height.roundToInt().coerceAtLeast(1)}px;overflow:hidden;\">" else "<body><h1>${xml(sectionTitle)}</h1>"
+                        val htmlStyle = if (mode == "Images") " style=\"margin:0;padding:0;width:${page.width.roundToInt().coerceAtLeast(1)}px;height:${page.height.roundToInt().coerceAtLeast(1)}px;\"" else ""
+                        val html = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"${xml(language)}\"$htmlStyle><head><title>${xml(sectionTitle)}</title><meta charset=\"UTF-8\"/>$viewport</head>$body"
                         zip.putNextEntry(ZipEntry(section.path))
                         zip.write(html.toByteArray(Charsets.UTF_8))
                     }
@@ -391,7 +448,7 @@ internal class PdfReflowEngine(private val context: Context) {
                             writePageAnchor(pageNumber)
                             pageAnchorWritten = true
                             if (record.imageFile != null) {
-                                val imageHtml = if (mode == "Images") "<img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber\" style=\"display:block;width:100%;height:auto;\"/>" else "<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>"
+                                val imageHtml = if (mode == "Images") "<img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber\" style=\"display:block;width:100%;height:100%;object-fit:contain;\"/>" else "<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>"
                                 zip.write(imageHtml.toByteArray(Charsets.UTF_8))
                             } else {
                                 zip.write("<p>Page $pageNumber could not be reflowed.</p>".toByteArray(Charsets.UTF_8))
@@ -399,7 +456,7 @@ internal class PdfReflowEngine(private val context: Context) {
                         } else {
                             val lines = record.lines.filterNot { PdfReflowRules.isRepeatedEdge(it, record, repeatedEdges) }
                                 .filterNot { heading != null && it == heading.line }
-                            val paragraphs = PdfReflowRules.paragraphs(lines)
+                            val paragraphs = PdfReflowRules.paragraphs(lines, record.usedOcr)
                             if (paragraphs.isEmpty()) {
                                 flushParagraph()
                                 writePageAnchor(pageNumber)
@@ -411,7 +468,9 @@ internal class PdfReflowEngine(private val context: Context) {
                                     pending.append(PdfReflowRules.joinSuffix(pendingLastLine, paragraph.firstLine))
                                     pendingPageAnchors += pending.length to pageNumber
                                     pageAnchorWritten = true
+                                    val styleOffset = pending.length
                                     pending.append(paragraph.text)
+                                    pendingStyles += paragraph.styles.map { it.copy(start = it.start + styleOffset, end = it.end + styleOffset) }
                                     pendingLastLine = paragraph.lastLine
                                 } else {
                                     flushParagraph()
@@ -420,6 +479,7 @@ internal class PdfReflowEngine(private val context: Context) {
                                         pageAnchorWritten = true
                                     }
                                     pendingParagraph = StringBuilder(paragraph.text)
+                                    pendingStyles += paragraph.styles
                                     pendingX = paragraph.startX
                                     pendingLastLine = paragraph.lastLine
                                 }

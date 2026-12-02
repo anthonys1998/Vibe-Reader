@@ -1,6 +1,8 @@
 package com.paperlight.reader.data.pdf
 
 import java.io.File
+import java.io.DataOutputStream
+import java.io.FileOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,6 +49,44 @@ class PdfEpubCheckpointStoreTest {
         store.imageFile(1).writeText("damaged image")
 
         assertFails { store(directory).readPage(1) }
+    }
+
+    @Test
+    fun resumesLegacyManifestAndMixedPageVersions() {
+        val directory = temporaryFolder.newFolder("legacy")
+        DataOutputStream(FileOutputStream(File(directory, "manifest.bin"))).use {
+            it.writeInt(0x50444643); it.writeInt(2); it.writeUTF("a".repeat(64)); it.writeUTF("Text"); it.writeInt(2)
+        }
+        DataOutputStream(FileOutputStream(File(directory, "page-000001.bin"))).use {
+            it.writeInt(0x50444650); it.writeInt(2); it.writeInt(1)
+            it.writeFloat(612f); it.writeFloat(792f); it.writeBoolean(false); it.writeBoolean(false); it.writeUTF("")
+            it.writeInt(1); it.writeUTF("Old"); it.writeFloat(40f); it.writeFloat(80f)
+            it.writeFloat(50f); it.writeFloat(10f); it.writeFloat(0f)
+        }
+        val store = store(directory)
+        val line = PdfTextLine("New", 40f, 80f, 50f, 10f, styles = listOf(PdfTextStyleRange(0, 3, bold = true)), ocrBlock = 4)
+        store.commitPage(PdfPageRecord(2, 612f, 792f, listOf(line), true, false))
+        val resumed = store(directory)
+        assertEquals(emptyList<PdfTextStyleRange>(), resumed.readPage(1).lines.single().styles)
+        assertEquals(null, resumed.readPage(1).lines.single().ocrBlock)
+        assertEquals(line, resumed.readPage(2).lines.single())
+    }
+
+    @Test
+    fun rejectsOverlappingAndUnorderedStylesOnWriteAndRead() {
+        val directory = temporaryFolder.newFolder("invalid-styles")
+        val store = store(directory)
+        val invalid = PdfTextLine("abcde", 40f, 80f, 50f, 10f,
+            styles = listOf(PdfTextStyleRange(1, 4, bold = true), PdfTextStyleRange(3, 5, italic = true)))
+        assertFails { store.commitPage(PdfPageRecord(1, 612f, 792f, listOf(invalid), false, false)) }
+        val valid = invalid.copy(styles = listOf(PdfTextStyleRange(0, 1), PdfTextStyleRange(2, 4)))
+        store.commitPage(PdfPageRecord(1, 612f, 792f, listOf(valid), false, false))
+        val bytes = store.pageFile(1).readBytes()
+        // The second style starts 10 bytes before the final null-block marker.
+        val secondStart = bytes.size - 11
+        bytes[secondStart] = 0; bytes[secondStart + 1] = 0; bytes[secondStart + 2] = 0; bytes[secondStart + 3] = 0
+        store.pageFile(1).writeBytes(bytes)
+        assertFails { store.readPage(1) }
     }
 
     private fun store(directory: File, hash: String = "a".repeat(64)) =

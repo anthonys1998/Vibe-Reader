@@ -33,6 +33,15 @@ data class PdfTextLine(
     val width: Float,
     val fontSize: Float,
     val maxHorizontalGap: Float = 0f,
+    val styles: List<PdfTextStyleRange> = emptyList(),
+    val ocrBlock: Int? = null,
+)
+
+data class PdfTextStyleRange(
+    val start: Int,
+    val end: Int,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
 )
 
 data class PdfPageRecord(

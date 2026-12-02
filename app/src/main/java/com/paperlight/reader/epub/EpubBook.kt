@@ -7,7 +7,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.zip.ZipFile
 
-data class EpubChapter(val title: String, val file: File)
+data class EpubChapter(val title: String, val file: File, val prePaginated: Boolean = false)
 data class EpubTocEntry(val title: String, val chapterIndex: Int, val fragment: String? = null, val depth: Int = 0)
 data class EpubBook(
     val title: String,
@@ -17,7 +17,7 @@ data class EpubBook(
     val language: String = ""
 )
 
-/** Initial DRM-free EPUB 2/3 parser; advanced/fixed-layout publications remain out of scope. */
+/** Initial DRM-free EPUB 2/3 parser; general fixed-layout rendering remains out of scope. */
 object EpubBookParser {
     private const val MAX_ENTRIES = 10_000
     private const val MAX_UNCOMPRESSED_BYTES = 300L * 1024L * 1024L
@@ -80,7 +80,8 @@ object EpubBookParser {
 
         data class ManifestItem(val href: String, val mediaType: String, val fallback: String?)
         val manifest = linkedMapOf<String, ManifestItem>()
-        val spine = mutableListOf<String>()
+        val spine = mutableListOf<Pair<String, Boolean?>>()
+        var prePaginated = false
         var ncxId: String? = null
         var navId: String? = null
         var title = epubFile.nameWithoutExtension
@@ -99,6 +100,9 @@ object EpubBookParser {
                     val value = p.nextText().trim()
                     if (author.isBlank() && value.isNotBlank()) author = value
                 }
+                "meta" -> if (p.getAttributeValue(null, "property") == "rendition:layout") {
+                    prePaginated = p.nextText().trim() == "pre-paginated"
+                }
                 "item" -> {
                     val id = p.getAttributeValue(null, "id")
                     val href = p.getAttributeValue(null, "href")
@@ -109,7 +113,15 @@ object EpubBookParser {
                     }
                 }
                 "spine" -> ncxId = p.getAttributeValue(null, "toc")
-                "itemref" -> p.getAttributeValue(null, "idref")?.let(spine::add)
+                "itemref" -> p.getAttributeValue(null, "idref")?.let { id ->
+                    val properties = (p.getAttributeValue(null, "properties") ?: "").split(Regex("\\s+"))
+                    val override = when {
+                        "rendition:layout-pre-paginated" in properties -> true
+                        "rendition:layout-reflowable" in properties -> false
+                        else -> null
+                    }
+                    spine.add(id to override)
+                }
             }
         }
 
@@ -129,10 +141,10 @@ object EpubBookParser {
             return null
         }
 
-        val chapters = spine.mapNotNull { id ->
+        val chapters = spine.mapNotNull { (id, layoutOverride) ->
             val item = readableItem(id) ?: return@mapNotNull null
             val file = resolveInside(root, packageRoot, item.href)
-            EpubChapter(file.nameWithoutExtension.replace('_', ' ').ifBlank { title }, file)
+            EpubChapter(file.nameWithoutExtension.replace('_', ' ').ifBlank { title }, file, layoutOverride ?: prePaginated)
         }
         require(chapters.isNotEmpty()) { "No readable XHTML chapters were found in this EPUB." }
 

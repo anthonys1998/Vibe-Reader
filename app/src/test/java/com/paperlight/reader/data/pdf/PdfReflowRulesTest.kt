@@ -64,6 +64,39 @@ class PdfReflowRulesTest {
         assertFalse(PdfReflowRules.looksMultiColumn(listOf(line("an ordinary single line", y = 10f, maxGap = 4f)), 612f))
     }
 
+    @Test
+    fun mapsStylesAcrossWrappedLinesAndTrimmedWhitespace() {
+        val lines = listOf(
+            PdfTextLine("  Bold", 40f, 10f, 100f, 10f, styles = listOf(PdfTextStyleRange(2, 6, bold = true))),
+            PdfTextLine("italic ", 40f, 22f, 100f, 10f, styles = listOf(PdfTextStyleRange(0, 6, italic = true))),
+        )
+        val paragraph = PdfReflowRules.paragraphs(lines).single()
+        assertEquals("Bold italic", paragraph.text)
+        assertEquals(listOf(PdfTextStyleRange(0, 4, bold = true), PdfTextStyleRange(5, 11, italic = true)), paragraph.styles)
+    }
+
+    @Test
+    fun ocrBlockChangesAreSoftButLargerGeometryGapsSplit() {
+        val lines = listOf(
+            PdfTextLine("A long first line", 40f, 10f, 100f, 10f, ocrBlock = 1),
+            PdfTextLine("continues here", 40f, 25f, 100f, 10f, ocrBlock = 2),
+            PdfTextLine("and ends here.", 40f, 40f, 60f, 10f, ocrBlock = 2),
+            PdfTextLine("Next paragraph", 40f, 65f, 100f, 10f, ocrBlock = 3),
+        )
+        assertEquals(listOf("A long first line continues here and ends here.", "Next paragraph"),
+            PdfReflowRules.paragraphs(lines, usedOcr = true).map { it.text })
+    }
+
+    @Test
+    fun twoOcrLinesUseLineHeightToDistinguishWrapFromParagraphGap() {
+        fun pair(secondY: Float) = listOf(
+            PdfTextLine("First line", 40f, 10f, 100f, 10f, ocrBlock = 1),
+            PdfTextLine("Second line", 40f, secondY, 100f, 10f, ocrBlock = 2),
+        )
+        assertEquals(listOf("First line Second line"), PdfReflowRules.paragraphs(pair(22f), usedOcr = true).map { it.text })
+        assertEquals(listOf("First line", "Second line"), PdfReflowRules.paragraphs(pair(40f), usedOcr = true).map { it.text })
+    }
+
     private fun line(
         text: String,
         x: Float = 40f,

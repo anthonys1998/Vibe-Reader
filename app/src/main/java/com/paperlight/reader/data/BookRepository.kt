@@ -365,6 +365,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         dao.matchingPdfConversionJob(hash, mode.name, optionsJson, libraryId)?.let { existing ->
             if (existing.status != PdfConversionJobState.COMPLETED || dao.bookById(existing.resultBookId) != null) {
                 com.paperlight.reader.data.pdf.PdfPasswordStore(context).save(existing.id, password)
+                if (existing.autoRun) PdfConversionRecoveryWorker.schedule(context, existing)
                 temporary.delete()
                 return existing
             }
@@ -407,6 +408,8 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         )
         try {
             com.paperlight.reader.data.pdf.PdfPasswordStore(context).save(id, password)
+            // Persist recovery work first; its delayed missing-job retry bridges the database commit.
+            if (job.autoRun) PdfConversionRecoveryWorker.schedule(context, job)
             dao.insertPdfConversionJob(job)
         } catch (failure: Exception) {
             com.paperlight.reader.data.pdf.PdfPasswordStore(context).remove(id)
@@ -418,7 +421,6 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
 
     private fun activatePdfJob(job: PdfConversionJobEntity) {
         if (!job.autoRun || job.status != PdfConversionJobState.QUEUED) return
-        PdfConversionRecoveryWorker.schedule(context, job)
         runCatching {
             ContextCompat.startForegroundService(
                 context,
@@ -504,18 +506,20 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
     }
 
     suspend fun pausePdfConversionJob(id: String, signalService: Boolean = true): PdfConversionJobEntity? = withContext(Dispatchers.IO) {
-        val job = withLibraryOperation { dao.requestPausePdfConversionJob(id, System.currentTimeMillis()) }
+        val job = withLibraryOperation {
+            dao.requestPausePdfConversionJob(id, System.currentTimeMillis())?.also { PdfConversionRecoveryWorker.cancel(context, id) }
+        }
         if (job != null) {
-            PdfConversionRecoveryWorker.cancel(context, id)
             if (signalService) PdfConversionService.signal(context, id, pause = true)
         }
         job
     }
 
     suspend fun cancelPdfConversionJob(id: String, signalService: Boolean = true): PdfConversionJobEntity? = withContext(Dispatchers.IO) {
-        val job = withLibraryOperation { dao.requestCancelPdfConversionJob(id, System.currentTimeMillis()) }
+        val job = withLibraryOperation {
+            dao.requestCancelPdfConversionJob(id, System.currentTimeMillis())?.also { PdfConversionRecoveryWorker.cancel(context, id) }
+        }
         if (job != null) {
-            PdfConversionRecoveryWorker.cancel(context, id)
             if (signalService) PdfConversionService.signal(context, id, pause = false)
         }
         job
@@ -541,6 +545,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
                     val store = com.paperlight.reader.data.pdf.PdfPasswordStore(context)
                     if (password.isEmpty()) store.remove(id) else store.save(id, password)
                 }
+                PdfConversionRecoveryWorker.schedule(context, existing.copy(status = PdfConversionJobState.QUEUED, autoRun = true))
                 dao.resumePdfConversionJob(id, System.currentTimeMillis(), retry)
             }
             job?.let { activatePdfJob(it) }

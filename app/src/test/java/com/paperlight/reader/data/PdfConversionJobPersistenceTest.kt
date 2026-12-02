@@ -2,6 +2,7 @@ package com.paperlight.reader.data
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import com.paperlight.reader.data.pdf.shouldYieldPdfWorkerSlice
 import androidx.room.Room
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -33,6 +34,13 @@ class PdfConversionJobPersistenceTest {
     }
 
     @After fun closeDatabase() = database.close()
+
+    @Test fun workerSliceOnlyYieldsAfterAnUnfinishedSavedPage() {
+        assertTrue(shouldYieldPdfWorkerSlice(true, 2, 5, 100L, 100L))
+        assertFalse(shouldYieldPdfWorkerSlice(false, 2, 5, 100L, 200L))
+        assertFalse(shouldYieldPdfWorkerSlice(true, 5, 5, 100L, 200L))
+        assertFalse(shouldYieldPdfWorkerSlice(true, 2, 5, 100L, 99L))
+    }
 
     @Test fun claimsAreExclusiveAndStaleRunnerCannotPublish() = runBlocking {
         val dao = database.bookDao()

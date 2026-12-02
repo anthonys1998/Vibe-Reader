@@ -17,7 +17,9 @@ internal class PdfEpubCheckpointStore(
     private val totalPages: Int,
 ) {
     companion object {
-        const val VERSION = 2
+        const val VERSION = 3
+        private const val LEGACY_VERSION = 2
+        private const val MAX_STYLES_PER_LINE = 8_192
         private const val MANIFEST_MAGIC = 0x50444643 // PDFC
         private const val PAGE_MAGIC = 0x50444650 // PDFP
         const val MAX_PAGES = 10_000
@@ -54,7 +56,9 @@ internal class PdfEpubCheckpointStore(
         require(file.isFile) { "PDF page $number has not been checkpointed." }
         require(file.length() <= MAX_PAGE_RECORD_BYTES) { "PDF page $number checkpoint exceeds the supported size." }
         DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
-            require(input.readInt() == PAGE_MAGIC && input.readInt() == VERSION) { "PDF page $number checkpoint has an unsupported format." }
+            require(input.readInt() == PAGE_MAGIC) { "PDF page $number checkpoint has an unsupported format." }
+            val version = input.readInt()
+            require(version in LEGACY_VERSION..VERSION) { "PDF page $number checkpoint has an unsupported format." }
             require(input.readInt() == number) { "PDF page checkpoint numbering is inconsistent." }
             val width = input.readFloat()
             val height = input.readFloat()
@@ -78,7 +82,20 @@ internal class PdfEpubCheckpointStore(
                 }
                 pageTextChars += text.length
                 require(pageTextChars <= MAX_PAGE_TEXT_CHARS) { "PDF page $number checkpoint contains too much text." }
-                lines += PdfTextLine(text, x, y, lineWidth, fontSize, maxHorizontalGap)
+                val styles = if (version >= 3) {
+                    val count = input.readInt()
+                    require(count in 0..minOf(MAX_STYLES_PER_LINE, text.length)) { "PDF page $number checkpoint has an invalid style count." }
+                    var previousEnd = 0
+                    List(count) {
+                        val style = PdfTextStyleRange(input.readInt(), input.readInt(), input.readBoolean(), input.readBoolean())
+                        require(style.start >= previousEnd && style.start < style.end && style.end <= text.length) { "PDF page $number checkpoint has an invalid style range." }
+                        previousEnd = style.end
+                        style
+                    }
+                } else emptyList()
+                val ocrBlock = if (version >= 3 && input.readBoolean()) input.readInt() else null
+                require(ocrBlock == null || ocrBlock >= 0) { "PDF page $number checkpoint has an invalid OCR block." }
+                lines += PdfTextLine(text, x, y, lineWidth, fontSize, maxHorizontalGap, styles, ocrBlock)
             }
             require(input.read() == -1) { "PDF page $number checkpoint has trailing data." }
             val artifact = if (expectedImageHash.isEmpty()) null else imageFile(number).also { image ->
@@ -136,6 +153,20 @@ internal class PdfEpubCheckpointStore(
                         output.writeFloat(line.width)
                         output.writeFloat(line.fontSize)
                         output.writeFloat(line.maxHorizontalGap)
+                        require(line.styles.size <= minOf(MAX_STYLES_PER_LINE, line.text.length)) { "A PDF text line has too many styles." }
+                        output.writeInt(line.styles.size)
+                        var previousEnd = 0
+                        line.styles.forEach { style ->
+                            require(style.start >= previousEnd && style.start < style.end && style.end <= line.text.length) { "A PDF text line has an invalid style range." }
+                            previousEnd = style.end
+                            output.writeInt(style.start)
+                            output.writeInt(style.end)
+                            output.writeBoolean(style.bold)
+                            output.writeBoolean(style.italic)
+                        }
+                        require(line.ocrBlock == null || line.ocrBlock >= 0) { "A PDF text line has an invalid OCR block." }
+                        output.writeBoolean(line.ocrBlock != null)
+                        line.ocrBlock?.let(output::writeInt)
                     }
                     output.flush()
                     stream.fd.sync()
@@ -153,7 +184,8 @@ internal class PdfEpubCheckpointStore(
 
     private fun validateManifest(file: File) {
         DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
-            require(input.readInt() == MANIFEST_MAGIC && input.readInt() == VERSION) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
+            require(input.readInt() == MANIFEST_MAGIC) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
+            require(input.readInt() in LEGACY_VERSION..VERSION) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
             require(input.readUTF() == sourceSha256 && input.readUTF() == mode && input.readInt() == totalPages) {
                 "PDF checkpoint does not match this input and conversion mode; reset this conversion to continue."
             }

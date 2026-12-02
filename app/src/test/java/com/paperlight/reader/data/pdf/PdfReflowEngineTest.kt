@@ -83,6 +83,36 @@ class PdfReflowEngineTest {
     }
 
     @Test
+    fun preservesMixedFontEmphasisWithinOneLine() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 1) { document, pages ->
+            PDPageContentStream(document, pages[0]).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(50f, 700f)
+                stream.setFont(PDType1Font.HELVETICA, 11f)
+                stream.showText("Normal words ")
+                stream.setFont(PDType1Font.HELVETICA_BOLD, 11f)
+                stream.showText("bold phrase")
+                stream.setFont(PDType1Font.HELVETICA_OBLIQUE, 11f)
+                stream.showText(" italic phrase")
+                stream.setFont(PDType1Font.HELVETICA, 11f)
+                stream.showText(" and enough text to avoid OCR.")
+                stream.endText()
+            }
+        }
+        val output = File(temporaryFolder.root, "emphasis.epub")
+        PdfReflowEngine(context).convert(input, output, "Fixture", "Text", File(temporaryFolder.root, "emphasis-checkpoint"), { null }, { _, _, _ -> })
+        ZipFile(output).use { zip ->
+            val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+            val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(chapter.byteInputStream())
+            assertTrue(document.getElementsByTagName("strong").length > 0)
+            assertTrue(document.getElementsByTagName("em").length > 0)
+            assertTrue(document.documentElement.textContent.contains("Normal words bold phrase italic phrase"))
+        }
+    }
+
+    @Test
     fun resolvesDirectAndGoToBookmarksIntoChapterNavigation() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)
@@ -188,41 +218,50 @@ class PdfReflowEngineTest {
             val opf = zip.getInputStream(zip.getEntry("EPUB/book.opf")).bufferedReader().use { it.readText() }
             assertTrue(chapter.contains("name=\"viewport\""))
             assertTrue(!chapter.contains("<h1>"))
-            assertTrue(chapter.contains("width:100%;height:auto"))
+            assertTrue(chapter.contains("width:100%;height:100%;object-fit:contain"))
+            assertTrue(chapter.contains("width:612px;height:792px"))
             assertTrue(!chapter.contains("position:absolute"))
             assertTrue(opf.contains("<meta property=\"rendition:layout\">pre-paginated</meta>"))
         }
     }
 
     @Test
-    fun encryptedPdfWithoutExtractionPermissionFailsBeforeImagesRendering() = runBlocking {
+    fun encryptedPdfWithoutExtractionOrPrintPermissionSupportsTextAndImages() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)
         val input = createEncryptedPdf(userPassword = "", allowExtraction = false, allowPrinting = false)
-        val message = try {
-            PdfReflowEngine(context).convert(
-                input, File(temporaryFolder.root, "restricted.epub"), "Restricted", "Images",
-                File(temporaryFolder.root, "restricted-checkpoint"), { null }, { _, _, _ -> },
-            )
-            error("Restricted extraction should fail")
-        } catch (failure: IllegalArgumentException) {
-            failure.message.orEmpty()
+        val engine = PdfReflowEngine(context)
+        val textOutput = File(temporaryFolder.root, "restricted-text.epub")
+        val textResult = engine.convert(input, textOutput, "Restricted", "Text",
+            File(temporaryFolder.root, "restricted-text-checkpoint"), { null }, { _, _, _ -> })
+        assertTrue(textResult is PdfConversionResult.Completed)
+        ZipFile(textOutput).use { zip ->
+            val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+            assertTrue(chapter.contains("Encrypted text extraction is allowed and should remain readable."))
         }
-        assertTrue(message.contains("security settings do not allow content extraction"))
+        val imageOutput = File(temporaryFolder.root, "restricted-images.epub")
+        val imageResult = engine.convert(input, imageOutput, "Restricted", "Images",
+            File(temporaryFolder.root, "restricted-images-checkpoint"), { null }, { _, _, _ -> })
+        assertTrue(imageResult is PdfConversionResult.Completed)
+        ZipFile(imageOutput).use { zip ->
+            assertTrue(zip.getEntry("EPUB/page-1.jpg") != null)
+        }
     }
 
     @Test
-    fun printableButExtractionRestrictedPdfAllowsOnlyImages() = runBlocking {
+    fun printableButExtractionRestrictedPdfSupportsTextAndImages() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)
         val input = createEncryptedPdf(userPassword = "", allowExtraction = false, allowPrinting = true)
         val engine = PdfReflowEngine(context)
-        val textFailure = runCatching {
-            engine.convert(input, File(temporaryFolder.root, "denied.epub"), "Restricted", "Text",
-                File(temporaryFolder.root, "denied-checkpoint"), { null }, { _, _, _ -> })
-        }.exceptionOrNull()
-        assertTrue(textFailure is IllegalArgumentException)
-        assertTrue(textFailure?.message.orEmpty().contains("Start a new conversion with Original pages"))
+        val textOutput = File(temporaryFolder.root, "printable-text.epub")
+        val textResult = engine.convert(input, textOutput, "Restricted", "Text",
+            File(temporaryFolder.root, "printable-text-checkpoint"), { null }, { _, _, _ -> })
+        assertTrue(textResult is PdfConversionResult.Completed)
+        ZipFile(textOutput).use { zip ->
+            val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+            assertTrue(chapter.contains("Encrypted text extraction is allowed and should remain readable."))
+        }
         val output = File(temporaryFolder.root, "printable.epub")
         val result = engine.convert(input, output, "Restricted", "Images",
             File(temporaryFolder.root, "printable-checkpoint"), { null }, { _, _, _ -> })
@@ -305,15 +344,17 @@ class PdfReflowEngineTest {
     }
 
     @Test
-    fun lowQualityPrintPermissionDoesNotPermitImageConversion() = runBlocking {
+    fun lowQualityPrintPermissionSupportsImageConversion() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)
         val input = createEncryptedPdf(userPassword = "", allowExtraction = false, allowPrinting = true, allowFaithfulPrinting = false)
-        val failure = runCatching {
-            PdfReflowEngine(context).convert(input, File(temporaryFolder.root, "low-quality.epub"), "Restricted", "Images",
-                File(temporaryFolder.root, "low-quality-checkpoint"), { null }, { _, _, _ -> })
-        }.exceptionOrNull()
-        assertTrue(failure is IllegalArgumentException)
+        val output = File(temporaryFolder.root, "low-quality.epub")
+        val result = PdfReflowEngine(context).convert(input, output, "Restricted", "Images",
+            File(temporaryFolder.root, "low-quality-checkpoint"), { null }, { _, _, _ -> })
+        assertTrue(result is PdfConversionResult.Completed)
+        ZipFile(output).use { zip ->
+            assertTrue(zip.getEntry("EPUB/page-1.jpg") != null)
+        }
     }
 
     @Test

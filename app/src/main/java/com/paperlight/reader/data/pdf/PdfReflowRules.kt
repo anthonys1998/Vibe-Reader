@@ -6,7 +6,7 @@ import kotlin.math.max
 
 /** Pure layout rules kept separate so paragraph, continuation and fallback decisions can be fixture-tested. */
 internal object PdfReflowRules {
-    data class Paragraph(val text: String, val startX: Float, val firstLine: String, val lastLine: String)
+    data class Paragraph(val text: String, val startX: Float, val firstLine: String, val lastLine: String, val styles: List<PdfTextStyleRange> = emptyList())
 
     fun looksMultiColumn(lines: List<PdfTextLine>, pageWidth: Float): Boolean {
         if (lines.any { it.maxHorizontalGap >= max(30f, pageWidth * 0.05f) }) return true
@@ -29,39 +29,59 @@ internal object PdfReflowRules {
         return left.size >= 3 && right.size >= 3 && gutter >= max(18f, pageWidth * 0.025f)
     }
 
-    fun paragraphs(lines: List<PdfTextLine>): List<Paragraph> {
+    fun paragraphs(lines: List<PdfTextLine>, usedOcr: Boolean = false): List<Paragraph> {
         if (lines.isEmpty()) return emptyList()
         val typical = lines.map { it.fontSize }.filter { it > 0f }.sorted().let { it.getOrNull(it.size / 2) ?: 10f }
+        val steps = lines.zipWithNext { a, b -> b.y - a.y }.filter { it.isFinite() && it > 0f }.sorted()
+        val baselineStep = if (steps.size >= 2) steps[(steps.size - 1) / 2] else typical * 1.2f
         val leftMargin = lines.map { it.x }.sorted().let { it.getOrNull(it.size / 4) ?: 0f }
         val typicalRight = lines.map { it.x + it.width }.sorted().let { it.getOrNull(it.size / 2) ?: 0f }
         val indentThreshold = max(typical * 1.2f, 10f)
         val output = mutableListOf<Paragraph>()
         val text = StringBuilder()
+        val styles = mutableListOf<PdfTextStyleRange>()
         var startX = lines.first().x
         var firstLine = ""
         var previousLine = ""
         var lastLine = ""
         var previous: PdfTextLine? = null
         fun flush() {
-            if (text.isNotEmpty()) output += Paragraph(text.toString().trim(), startX, firstLine, lastLine)
+            val raw = text.toString()
+            val trimmed = raw.trim()
+            if (trimmed.isNotEmpty()) {
+                val start = raw.indexOf(trimmed)
+                val end = start + trimmed.length
+                output += Paragraph(trimmed, startX, firstLine, lastLine, styles.mapNotNull {
+                    val from = maxOf(it.start, start)
+                    val to = minOf(it.end, end)
+                    if (from < to) it.copy(start = from - start, end = to - start) else null
+                })
+            }
             text.setLength(0)
+            styles.clear()
         }
         lines.forEach { line ->
             val prior = previous
-            val verticalGap = prior != null && line.y - prior.y > max(typical * 1.8f, 18f)
+            val verticalGap = prior != null && line.y - prior.y > (if (usedOcr) max(baselineStep * 1.55f, typical * 1.25f) else max(typical * 1.8f, 18f))
             val firstLineIndent = prior != null && line.x > leftMargin + indentThreshold && prior.x <= leftMargin + indentThreshold
             val priorLooksLikeFinishedLine = prior != null && previousLine.trimEnd().lastOrNull()?.let { it in ".!?" } == true &&
                 prior.x + prior.width < typicalRight - max(typical * 1.5f, 24f) && line.x <= leftMargin + indentThreshold
-            if (verticalGap || firstLineIndent || priorLooksLikeFinishedLine) {
+            val changedBlockWithGap = usedOcr && prior != null && prior.ocrBlock != null && line.ocrBlock != null &&
+                prior.ocrBlock != line.ocrBlock && line.y - prior.y > baselineStep * 1.3f
+            if (verticalGap || firstLineIndent || priorLooksLikeFinishedLine || changedBlockWithGap) {
                 flush()
                 startX = line.x
             }
             if (text.isEmpty()) {
                 startX = line.x
                 firstLine = line.text
-                text.append(line.text)
             } else {
-                text.append(joinSuffix(previousLine, line.text)).append(line.text)
+                text.append(joinSuffix(previousLine, line.text))
+            }
+            val offset = text.length
+            text.append(line.text)
+            line.styles.filter { it.start >= 0 && it.start < it.end && it.end <= line.text.length }.forEach {
+                styles += it.copy(start = it.start + offset, end = it.end + offset)
             }
             previousLine = line.text
             lastLine = line.text

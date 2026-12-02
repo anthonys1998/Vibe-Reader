@@ -1050,7 +1050,8 @@ internal fun chapterHtml(chapter: EpubChapter): String {
         .replace(Regex("\\s+on[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOption.IGNORE_CASE), "")
         .replace(Regex("<(iframe|object|embed)\\b[^>]*>[\\s\\S]*?</\\1\\s*>", RegexOption.IGNORE_CASE), "")
         .replace(Regex("(href|src)\\s*=\\s*([\"'])\\s*javascript:[^\"']*\\2", RegexOption.IGNORE_CASE), "$1=\"#\"")
-    val viewport = """<meta name="viewport" content="width=device-width, initial-scale=1">"""
+    val viewport = """<meta name="viewport" content="width=device-width, initial-scale=1">""" +
+        if (chapter.prePaginated) """<meta name="paperlight-pre-paginated" content="true">""" else ""
     val head = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE).find(html)
     val document = if (head == null) viewport + html else
         html.substring(0, head.range.last + 1) + viewport + html.substring(head.range.last + 1)
@@ -1145,6 +1146,14 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  const coverMedia=content.querySelector?.('img,svg');
  const contentText=content.textContent||'';
  const imageOnly=coverMedia&&!contentText.trim()&&content.querySelectorAll('img,svg').length===1;
+ const fullCanvas=imageOnly&&coverMedia.localName==='img'&&!!document.querySelector('meta[name="paperlight-pre-paginated"][content="true"]');
+ if(fullCanvas){
+   // Publisher canvas dimensions otherwise enlarge the mobile layout viewport.
+   for(const element of [document.documentElement,document.body]){
+     element.style.setProperty('width','auto','important');
+     element.style.setProperty('height','auto','important');
+   }
+ }
  // Large chapters use a bounded display list of the visible sheet. Never
  // duplicate their entire DOM or replace the chosen curl with a slide.
  const lightweightCurl=content.getElementsByTagName('*').length>=900
@@ -1177,12 +1186,12 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    const width=window.innerWidth||Math.round($widthPx/ratio);
    const height=window.innerHeight>48?window.innerHeight:Math.round($heightPx/ratio);
    layoutWidth=width; layoutHeight=height;
-   const margin=Math.min(type.margins,Math.floor(Math.min(width,height)/4));
-   const topInset=Math.min(margin+16,Math.floor(height/3));
+   const margin=fullCanvas?0:Math.min(type.margins,Math.floor(Math.min(width,height)/4));
+   const topInset=fullCanvas?0:Math.min(margin+16,Math.floor(height/3));
    const contentWidth=Math.max(1,width-2*margin);
    const contentHeight=Math.max(1,height-topInset-margin);
    const family=type.font==='custom'?(customFontReady?'PaperlightCustom, serif':'serif'):type.font;
-   const texture=eink?'none':type.texture==='grid'
+   const texture=fullCanvas||eink?'none':type.texture==='grid'
      ? 'repeating-linear-gradient(0deg,transparent 0 19px,rgba(128,128,128,.11) 19px 20px),repeating-linear-gradient(90deg,transparent 0 19px,rgba(128,128,128,.11) 19px 20px)'
      : type.texture==='linen'
      ? 'repeating-linear-gradient(0deg,transparent 0 3px,rgba(128,128,128,.065) 3px 4px),repeating-linear-gradient(90deg,transparent 0 3px,rgba(128,128,128,.065) 3px 4px)'
@@ -1224,6 +1233,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
        max-width:100%!important;max-height:${'$'}{contentHeight}px!important;
      }
      .paperlight-content img.paperlight-cover-media{width:auto!important;height:auto!important;object-fit:contain!important;}
+     ${'$'}{fullCanvas?`.paperlight-content img.paperlight-cover-media{width:100%!important;height:100%!important;}`:''}
      .paperlight-content svg.paperlight-cover-media{width:100%!important;height:${'$'}{contentHeight}px!important;}
      .paperlight-content pre{white-space:pre-wrap!important;}
      .paperlight-content table{max-width:100%!important;overflow-wrap:anywhere!important;}

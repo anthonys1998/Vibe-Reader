@@ -28,6 +28,7 @@ class PdfConversionRunner(private val context: Context, private val repository: 
         val output = repository.pdfConversionTempOutput(job)
         output.delete()
         val startedAt = SystemClock.elapsedRealtime()
+        var savedPages = job.completedPages
         try {
             val snapshot = repository.pdfConversionInputFile(job)
             val checkpointDirectory = repository.pdfConversionCheckpointDirectory(job)
@@ -57,12 +58,16 @@ class PdfConversionRunner(private val context: Context, private val repository: 
                     },
                     onCheckpointProgress = { stage, completed, total ->
                         val label = stage.label()
-                        if (!repository.updatePdfConversionJobProgress(job.id, token, label, completed, total)) {
+                        val savedCheckpoint = (stage == PdfConversionStage.Extracting || stage == PdfConversionStage.OCR) && completed > savedPages
+                        if (savedCheckpoint) savedPages = completed
+                        val publishedCompleted = maxOf(savedPages, completed)
+                        val publishedTotal = maxOf(job.totalPages, total, publishedCompleted)
+                        if (!repository.updatePdfConversionJobProgress(job.id, token, label, publishedCompleted, publishedTotal)) {
                             throw CancellationException("This PDF conversion is no longer running.")
                         }
-                        onProgress(label, completed, total)
-                        if (workerSliceMillis != null && stage != PdfConversionStage.Complete &&
-                            SystemClock.elapsedRealtime() - startedAt >= workerSliceMillis) {
+                        onProgress(label, publishedCompleted, publishedTotal)
+                        if (shouldYieldPdfWorkerSlice(savedCheckpoint, completed, total, workerSliceMillis,
+                                SystemClock.elapsedRealtime() - startedAt)) {
                             throw PdfWorkerSliceYieldException()
                         }
                     },
@@ -124,3 +129,7 @@ class PdfConversionRunner(private val context: Context, private val repository: 
         PdfConversionStage.Complete -> "Complete"
     }
 }
+
+internal fun shouldYieldPdfWorkerSlice(
+    savedCheckpoint: Boolean, completed: Int, total: Int, sliceMillis: Long?, elapsedMillis: Long,
+): Boolean = sliceMillis != null && savedCheckpoint && completed < total && elapsedMillis >= sliceMillis
