@@ -45,10 +45,17 @@ jobs:
         with:
           gradle-version: '9.1.0'
 
+      - name: Cache Robolectric Android SDKs
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdks-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts', 'gradle/libs.versions.toml', 'app/src/test/**') }}
+          restore-keys: robolectric-sdks-${{ runner.os }}-
+
       - name: Build debug APK
         run: |
           set -o pipefail
-          gradle :app:testDebugUnitTest :app:assembleDebug -PappVersionCode=$((GITHUB_RUN_NUMBER + 40)) --stacktrace --info --refresh-dependencies 2>&1 | tee "$RUNNER_TEMP/build-debug.log"
+          gradle :app:testDebugUnitTest :app:assembleDebug -PappVersionCode=$((GITHUB_RUN_NUMBER + 40)) -ProbolectricRepoUrl=https://maven-central.storage-download.googleapis.com/maven2 --stacktrace --info 2>&1 | tee "$RUNNER_TEMP/build-debug.log"
 
       - name: Report build failure details
         if: failure()
