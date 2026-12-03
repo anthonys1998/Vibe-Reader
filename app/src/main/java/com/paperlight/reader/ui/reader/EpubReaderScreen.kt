@@ -1093,6 +1093,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  document.head.appendChild(darkText);
  function applyPalette(){
    const root=document.documentElement;
+   root.style.setProperty('--positioned-page-background',palettes[mode].bg);
    root.style.setProperty('--note-highlight',eink?'#D6D6D6':'#ffd664');
    root.style.setProperty('--search-highlight',eink?'#BFBFBF':'#8de7f2');
    root.style.setProperty('--green-highlight',eink?'#E5E5E5':'#ace4ae');
@@ -1155,7 +1156,9 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  const contentText=content.textContent||'';
  const imageOnly=coverMedia&&!contentText.trim()&&content.querySelectorAll('img,svg').length===1;
  const hybridPage=content.querySelector?.('.pdf-hybrid-page[data-width][data-height]');
- const fullCanvas=(!!hybridPage||(imageOnly&&coverMedia.localName==='img'))&&!!document.querySelector('meta[name="paperlight-pre-paginated"][content="true"]');
+ const positionedPage=content.querySelector?.('.pdf-positioned-page[data-width][data-height]');
+ const fixedTextPage=hybridPage||positionedPage;
+ const fullCanvas=(!!fixedTextPage||(imageOnly&&coverMedia.localName==='img'))&&!!document.querySelector('meta[name="paperlight-pre-paginated"][content="true"]');
  if(fullCanvas){
    // Publisher canvas dimensions otherwise enlarge the mobile layout viewport.
    for(const element of [document.documentElement,document.body]){
@@ -1169,7 +1172,8 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    ||contentText.length>=80000
    ||content.querySelectorAll('img,svg,video').length>=24;
  if(hybridPage) content.classList.add('paperlight-hybrid');
- if(!hybridPage&&coverMedia&&(document.querySelector?.('meta[name="calibre:cover"]')||imageOnly)){
+ if(positionedPage) content.classList.add('paperlight-positioned');
+ if(!fixedTextPage&&coverMedia&&(document.querySelector?.('meta[name="calibre:cover"]')||imageOnly)){
    content.classList.add('paperlight-cover');
    coverMedia.classList.add('paperlight-cover-media');
    if(coverMedia.localName==='img'){
@@ -1245,13 +1249,13 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      : type.texture==='grain'
        ? `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Cpath fill='%23808080' opacity='.10' filter='url(%23n)' d='M0 0h160v160H0z'/%3E%3C/svg%3E")`
        : 'none';
-   if(hybridPage){
-     const sourceWidth=Number(hybridPage.dataset.width),sourceHeight=Number(hybridPage.dataset.height);
+   if(fixedTextPage){
+     const sourceWidth=Number(fixedTextPage.dataset.width),sourceHeight=Number(fixedTextPage.dataset.height);
      if(sourceWidth>0&&sourceHeight>0){
        const scale=Math.min(contentWidth/sourceWidth,contentHeight/sourceHeight);
-       hybridPage.style.setProperty('width',sourceWidth+'px','important');
-       hybridPage.style.setProperty('height',sourceHeight+'px','important');
-       hybridPage.style.setProperty('zoom',String(scale),'important');
+       fixedTextPage.style.setProperty('width',sourceWidth+'px','important');
+       fixedTextPage.style.setProperty('height',sourceHeight+'px','important');
+       fixedTextPage.style.setProperty('zoom',String(scale),'important');
      }
    }
    const alignment=type.alignment==='original'?'':`text-align:${'$'}{type.alignment}!important;`;
@@ -1291,8 +1295,9 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      .paperlight-content img.paperlight-cover-media{width:auto!important;height:auto!important;object-fit:contain!important;}
      ${'$'}{fullCanvas?`.paperlight-content img.paperlight-cover-media{width:100%!important;height:100%!important;}`:''}
      .paperlight-content svg.paperlight-cover-media{width:100%!important;height:${'$'}{contentHeight}px!important;}
-     .paperlight-content.paperlight-hybrid{display:flex!important;align-items:center!important;justify-content:center!important;height:${'$'}{contentHeight}px!important;columns:auto!important;}
-     .paperlight-content .pdf-hybrid-page{margin:auto!important;break-inside:avoid!important;flex:none!important;}
+     .paperlight-content.paperlight-positioned,.paperlight-content.paperlight-hybrid{display:flex!important;align-items:center!important;justify-content:center!important;height:${'$'}{contentHeight}px!important;columns:auto!important;}
+     .paperlight-content .pdf-positioned-page,.paperlight-content .pdf-hybrid-page{margin:auto!important;break-inside:avoid!important;flex:none!important;}
+     .paperlight-content .pdf-positioned-page{background:var(--positioned-page-background)!important;}
      .paperlight-content .pdf-hybrid-page img{width:100%!important;height:100%!important;max-height:none!important;object-fit:fill!important;}
      .paperlight-content .pdf-hybrid-page span{color:transparent!important;background:transparent!important;line-height:1!important;letter-spacing:normal!important;overflow:visible!important;}
      .paperlight-hybrid mark[data-paperlight-note]{color:transparent!important;}

@@ -41,6 +41,17 @@ class PdfEpubCheckpointStoreTest {
     }
 
     @Test
+    fun positionedCheckpointsResumeAndStaySeparateFromOtherModes() {
+        val directory = temporaryFolder.newFolder("positioned")
+        val hash = "a".repeat(64)
+        val store = PdfEpubCheckpointStore(directory, hash, "Positioned", 1)
+        store.commitPage(PdfPageRecord(1, 612f, 792f, listOf(PdfTextLine("Positioned", 40f, 80f, 50f, 10f)), false, false))
+
+        assertEquals("Positioned", PdfEpubCheckpointStore(directory, hash, "Positioned", 1).readPage(1).lines.single().text)
+        assertFails { PdfEpubCheckpointStore(directory, hash, "Hybrid", 1) }
+    }
+
+    @Test
     fun detectsDamagedRasterArtifactOnResume() {
         val directory = temporaryFolder.newFolder("damaged")
         val store = store(directory)

@@ -37,7 +37,7 @@ internal class PdfEpubCheckpointStore(
     init {
         require(totalPages in 1..MAX_PAGES) { "This PDF exceeds the supported page limit ($MAX_PAGES)." }
         require(sourceSha256.matches(Regex("[0-9a-f]{64}"))) { "Invalid PDF snapshot hash." }
-        require(mode == "Text" || mode == "Images" || mode == "Hybrid") { "Unsupported PDF conversion mode." }
+        require(mode in setOf("Text", "Images", "Hybrid", "Positioned")) { "Unsupported PDF conversion mode." }
         if (!directory.exists() && !directory.mkdirs()) error("Could not create the PDF checkpoint directory.")
         require(directory.isDirectory) { "The PDF checkpoint path is not a directory." }
         directory.listFiles()?.filter { it.name.endsWith(".tmp") }?.forEach(File::delete)

@@ -254,6 +254,7 @@ private fun displayPdfMode(mode: String): String = when (mode) {
     PdfEpubMode.Text.name, "REFLOW" -> "Reflow + OCR"
     PdfEpubMode.Images.name, "IMAGES" -> "Original pages"
     PdfEpubMode.Hybrid.name -> "Hybrid"
+    PdfEpubMode.Positioned.name -> "Positioned text"
     else -> mode
 }
 

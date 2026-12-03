@@ -257,7 +257,12 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
                 it.isNotEmpty() && job.mode !in setOf(PdfEpubMode.Images.name, "IMAGES", PdfEpubMode.Hybrid.name)
             }?.let { pages ->
                 val shown = pages.take(20).joinToString(", ")
-                "Pages kept as images because text order was uncertain: $shown${if (pages.size > 20) ", and ${pages.size - 20} more" else ""}."
+                val pageList = "$shown${if (pages.size > 20) ", and ${pages.size - 20} more" else ""}"
+                if (job.mode == PdfEpubMode.Positioned.name) {
+                    "Pages kept as images (first page, scans, graphics, or uncertain layouts): $pageList."
+                } else {
+                    "Pages kept as images because text order was uncertain: $pageList."
+                }
             }
             require(updatePdfConversionJobWarning(jobId, token, warning)) { "This conversion was stopped before import." }
             importGeneratedEpub(file, title, author, job.libraryId, stableId = job.resultBookId,

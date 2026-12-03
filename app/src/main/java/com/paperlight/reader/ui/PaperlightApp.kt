@@ -971,7 +971,7 @@ private fun PaperlightAppContent(
             onDismissRequest = { pendingPdfUri = null; pendingPdfBookId = null; pdfConversionPassword = ""; usePdfPassword = false },
             title = { Text("Convert PDF to EPUB") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(pendingPdfTitle, style = MaterialTheme.typography.titleSmall)
                     Row(Modifier.fillMaxWidth().clickable { usePdfPassword = !usePdfPassword; if (!usePdfPassword) pdfConversionPassword = "" },
                         verticalAlignment = Alignment.CenterVertically) {
@@ -984,15 +984,17 @@ private fun PaperlightAppContent(
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                     }
-                    listOf(PdfEpubMode.Images, PdfEpubMode.Hybrid, PdfEpubMode.Text).forEach { mode ->
+                    listOf(PdfEpubMode.Images, PdfEpubMode.Hybrid, PdfEpubMode.Positioned, PdfEpubMode.Text).forEach { mode ->
                         val label = when (mode) {
                             PdfEpubMode.Text -> "Reflowable text + OCR"
                             PdfEpubMode.Hybrid -> "Hybrid"
+                            PdfEpubMode.Positioned -> "Positioned text"
                             PdfEpubMode.Images -> "Original pages (recommended)"
                         }
                         val detail = when (mode) {
                             PdfEpubMode.Text -> "Extracts selectable text and OCRs scanned pages. Complex layouts may still read out of order."
                             PdfEpubMode.Hybrid -> "Keeps the original pages with searchable, selectable text."
+                            PdfEpubMode.Positioned -> "Keeps text in place on suitable pages. The first page, scans, graphics, and uncertain layouts remain images."
                             PdfEpubMode.Images -> "Keeps every PDF page, including contents, as one EPUB page. Text is not selectable."
                         }
                         Row(

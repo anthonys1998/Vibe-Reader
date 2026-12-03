@@ -35,6 +35,71 @@ class PdfReflowEngineTest {
     @get:Rule val temporaryFolder = TemporaryFolder()
 
     @Test
+    fun positionedModeKeepsColumnsAndFallsBackForCoverAndGraphics() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 3) { document, pages ->
+            drawLine(document, pages[0], "Cover", 710f)
+            drawLine(document, pages[1], "Contents", 730f)
+            drawLine(document, pages[1], "First chapter", 700f, 50f)
+            drawLine(document, pages[1], "12", 700f, 500f)
+            drawLine(document, pages[1], "Left column", 650f, 50f)
+            drawLine(document, pages[1], "Right column", 650f, 320f)
+            drawLine(document, pages[1], "Café — “hello”", 620f)
+            drawLine(document, pages[2], "Illustrated page", 700f)
+            PDPageContentStream(document, pages[2], PDPageContentStream.AppendMode.APPEND, true, true).use {
+                it.addRect(20f, 20f, 100f, 100f)
+                it.stroke()
+            }
+            document.protect(StandardProtectionPolicy("owner", "", AccessPermission()).apply { encryptionKeyLength = 128 })
+        }
+        val engine = PdfReflowEngine(context)
+        val output = File(temporaryFolder.root, "positioned.epub")
+        val result = engine.convert(input, output, "fixture", "Positioned", File(temporaryFolder.root, "positioned-checkpoint"), { null }, { _, _, _ -> })
+        assertEquals(listOf(1, 3), (result as PdfConversionResult.Completed).fallbackPageNumbers)
+        ZipFile(output).use { zip ->
+            fun content(path: String) = zip.getInputStream(zip.getEntry(path)).bufferedReader().use { it.readText() }
+            assertTrue(content("EPUB/book.opf").contains("rendition:layout\">pre-paginated"))
+            val body = content("EPUB/chapter-0002.xhtml")
+            assertTrue(body.contains("id=\"pdf-page-2\" style=\"position:absolute;top:0;left:0;\""))
+            assertTrue(body.contains("class=\"pdf-positioned-page\""))
+            assertTrue(body.contains("font-family:sans-serif"))
+            val visibleText = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(body.byteInputStream()).documentElement.textContent
+            assertTrue(visibleText.contains("First chapter"))
+            assertTrue(visibleText.contains("Right column"))
+            assertTrue(visibleText.contains("Café — “hello”"))
+            assertTrue(!body.contains("page-2.jpg"))
+            assertTrue(zip.getEntry("EPUB/page-1.jpg") != null)
+            assertTrue(zip.getEntry("EPUB/page-2.jpg") == null)
+            assertTrue(zip.getEntry("EPUB/page-3.jpg") != null)
+        }
+        val imageOutput = File(temporaryFolder.root, "images.epub")
+        engine.convert(input, imageOutput, "fixture", "Images", File(temporaryFolder.root, "images-checkpoint"), { null }, { _, _, _ -> })
+        assertTrue(output.length() < imageOutput.length())
+    }
+
+    @Test
+    fun positionedRejectsInvisibleTextAndBlankPages() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 2) { document, pages ->
+            PDPageContentStream(document, pages[0]).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.setRenderingMode(com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode.NEITHER)
+                stream.newLineAtOffset(50f, 700f)
+                stream.showText("Invisible OCR")
+                stream.endText()
+            }
+        }
+        PDDocument.load(input).use { document ->
+            val engine = PdfReflowEngine(context)
+            assertTrue(!engine.positionedPageSafe(document.getPage(0)))
+            assertTrue(engine.extractPositionedGlyphs(document, 2).isEmpty())
+        }
+    }
+
+    @Test
     fun hybridWordsRetainGeometryAndCheckpointedMarkup() {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)

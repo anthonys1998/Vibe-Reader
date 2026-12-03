@@ -11,6 +11,9 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.pdfparser.PDFStreamParser
+import com.tom_roush.pdfbox.contentstream.operator.Operator
+import com.tom_roush.pdfbox.cos.COSNumber
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -69,7 +72,7 @@ internal class PdfReflowEngine(private val context: Context) {
     ): PdfConversionResult = withContext(Dispatchers.IO) {
         require(inputSnapshot.isFile && inputSnapshot.length() > 0L) { "The PDF snapshot is missing or empty." }
         require(inputSnapshot.length() <= MAX_SOURCE_BYTES) { "This PDF is larger than the supported 256 MiB snapshot limit." }
-        require(mode == "Text" || mode == "Images" || mode == "Hybrid") { "Unsupported PDF conversion mode." }
+        require(mode == "Text" || mode == "Images" || mode == "Hybrid" || mode == "Positioned") { "Unsupported PDF conversion mode." }
         val inputHash = sha256Pdf(inputSnapshot)
         currentCoroutineContext().ensureActive()
         onCheckpointProgress(PdfConversionStage.SnapshotValidation, 0, 0)
@@ -117,7 +120,7 @@ internal class PdfReflowEngine(private val context: Context) {
                             val rotated = page.rotation % 180 != 0
                             val width = (if (rotated) crop.height else crop.width).coerceAtLeast(1f)
                             val height = (if (rotated) crop.width else crop.height).coerceAtLeast(1f)
-                            var lines = when (mode) { "Text" -> extractPage(document, number); "Hybrid" -> if (page.rotation % 360 == 0) extractHybridWords(document, number) else emptyList(); else -> emptyList() }
+                            var lines = when (mode) { "Text" -> extractPage(document, number); "Hybrid" -> if (page.rotation % 360 == 0) extractHybridWords(document, number) else emptyList(); "Positioned" -> if (number > 1 && positionedPageSafe(page)) extractPositionedGlyphs(document, number) else emptyList(); else -> emptyList() }
                             var usedOcr = false
                             if ((mode == "Text" && lines.sumOf { it.text.length } < MIN_TEXT_CHARS) || (mode == "Hybrid" && lines.isEmpty())) {
                                 val recognized = try {
@@ -321,6 +324,105 @@ internal class PdfReflowEngine(private val context: Context) {
         }
     }
 
+    /** Only accept streams whose marks can be represented by our simple HTML text renderer. */
+    internal fun positionedPageSafe(page: PDPage): Boolean = try {
+        if (page.rotation % 360 != 0 || page.annotations.isNotEmpty()) false else {
+            val parser = PDFStreamParser(page)
+            parser.parse()
+            val operands = mutableListOf<Any>()
+            var safe = true
+            val allowed = setOf("q", "Q", "BT", "ET", "Tf", "Td", "TD", "T*", "Tj", "TJ", "'", "\"", "Tc", "Tw", "TL")
+            for (token in parser.tokens) {
+                if (token is Operator) {
+                    val op = token.name
+                    safe = safe && when (op) {
+                        in allowed -> true
+                        "g", "G" -> operands.size == 1 && (operands[0] as? COSNumber)?.floatValue() == 0f
+                        "rg", "RG" -> operands.size == 3 && operands.all { (it as? COSNumber)?.floatValue() == 0f }
+                        "Tr", "Ts" -> operands.size == 1 && (operands[0] as? COSNumber)?.floatValue() == 0f
+                        "Tz" -> operands.size == 1 && (operands[0] as? COSNumber)?.floatValue() == 100f
+                        "Tm" -> operands.size == 6 && operands.take(4).map { (it as? COSNumber)?.floatValue() } == listOf(1f, 0f, 0f, 1f)
+                        else -> false
+                    }
+                    operands.clear()
+                } else operands.add(token)
+            }
+            safe && page.resources != null && page.resources.fontNames.all { name ->
+                positionedFontFamily(page.resources.getFont(name)?.name) != null
+            }
+        }
+    } catch (_: Exception) { false }
+
+    private fun positionedFontFamily(name: String?): Int? {
+        val base = name?.substringAfter('+')?.lowercase()?.replace(Regex("[^a-z0-9]"), "") ?: return null
+        return when {
+            base.startsWith("courier") || base.startsWith("liberationmono") || base.startsWith("dejavusansmono") -> 2
+            base.startsWith("helvetica") || base.startsWith("arial") || base.startsWith("liberationsans") -> 1
+            base.startsWith("times") || base.startsWith("georgia") || base.startsWith("liberationserif") -> 0
+            else -> null
+        }
+    }
+
+    internal fun extractPositionedGlyphs(document: PDDocument, number: Int): List<PdfTextLine> {
+        val glyphs = mutableListOf<PdfTextLine>()
+        var safe = true
+        val page = document.getPage(number - 1)
+        val stripper = object : PDFTextStripper() {
+            // Separator callbacks preserve the PDFTextStripper reading order for search and selection.
+            override fun writeWordSeparator() {
+                val previous = glyphs.lastOrNull() ?: return
+                if (!previous.text.endsWith(" ")) glyphs += previous.copy(text = " ", styles = emptyList(), x = previous.x + previous.width)
+            }
+            override fun writeLineSeparator() { writeWordSeparator() }
+            override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
+                // Refuse partial mappings, ligatures, and glyphs PDFBox could not represent.
+                val mapped = textPositions.joinToString("") { it.unicode.orEmpty() }
+                if (mapped.filterNot(Char::isWhitespace) != text.filterNot(Char::isWhitespace)) safe = false
+                for (position in textPositions) {
+                    val glyph = position.unicode
+                    val family = positionedFontFamily(position.font?.name)
+                    val size = position.fontSizeInPt
+                    if (glyph.isNullOrEmpty() || glyph.length != 1 || glyph == "\u00ad" || glyph.any { it.code !in 32..126 && it.code !in 0x00a0..0x024f && it.code !in 0x2010..0x2027 } || family == null ||
+                        position.dir != 0f || !position.xDirAdj.isFinite() || !position.yDirAdj.isFinite() ||
+                        !size.isFinite() || size <= 0f || position.widthDirAdj <= 0f ||
+                        position.xDirAdj < 0f || position.yDirAdj - size * 0.8f < 0f ||
+                        position.xDirAdj + position.widthDirAdj > page.cropBox.width + 1f || position.yDirAdj > page.cropBox.height + 1f) {
+                        safe = false
+                        continue
+                    }
+                    if (glyphs.size >= PdfEpubCheckpointStore.MAX_LINES_PER_PAGE) { safe = false; continue }
+                    val fontName = position.font.name.lowercase()
+                    val descriptor = position.font.fontDescriptor
+                    val bold = fontName.contains("bold") || (descriptor?.fontWeight ?: 0f) >= 700f
+                    val italic = fontName.contains("italic") || fontName.contains("oblique") || descriptor?.isItalic == true
+                    // Positioned checkpoints use ocrBlock as a mode-specific family code: serif/sans/mono.
+                    glyphs += PdfTextLine(glyph, position.xDirAdj, position.yDirAdj, position.widthDirAdj, size,
+                        styles = if (bold || italic) listOf(PdfTextStyleRange(0, glyph.length, bold, italic)) else emptyList(), ocrBlock = family)
+                }
+            }
+        }.apply { setSortByPosition(true); startPage = number; endPage = number }
+        return try {
+            stripper.writeText(document, java.io.StringWriter())
+            if (safe) glyphs else emptyList()
+        } catch (_: Exception) { emptyList() }
+    }
+
+    internal fun positionedPageHtml(page: PdfPageRecord): String {
+        val width = page.width.roundToInt().coerceAtLeast(1)
+        val height = page.height.roundToInt().coerceAtLeast(1)
+        return buildString {
+            append("<div class=\"pdf-positioned-page\" data-width=\"$width\" data-height=\"$height\" style=\"position:relative;width:${width}px;height:${height}px;overflow:hidden;background:white;color:black;\">")
+            page.lines.forEach { glyph ->
+                val family = when (glyph.ocrBlock) { 1 -> "sans-serif"; 2 -> "monospace"; else -> "serif" }
+                val style = glyph.styles.firstOrNull()
+                val weight = if (style?.bold == true) "bold" else "normal"
+                val italic = if (style?.italic == true) "italic" else "normal"
+                append("<span class=\"pdf-positioned-word\" style=\"position:absolute;left:${glyph.x}px;top:${glyph.y - glyph.fontSize * 0.8f}px;font-family:$family;font-size:${glyph.fontSize}px;font-weight:$weight;font-style:$italic;line-height:1;white-space:pre;\">${xml(glyph.text)}</span>")
+            }
+            append("</div>")
+        }
+    }
+
     private suspend fun recognizePage(
         renderer: PdfPageRendererHandle,
         number: Int,
@@ -364,7 +466,7 @@ internal class PdfReflowEngine(private val context: Context) {
         repeatedEdges: Set<String>,
         mode: String,
     ): Map<Int, Heading> {
-        if (mode == "Images" || mode == "Hybrid") return emptyMap()
+        if (mode == "Images" || mode == "Hybrid" || mode == "Positioned") return emptyMap()
         val headings = mutableMapOf<Int, Heading>()
         for (number in 1..totalPages) {
             val page = checkpoint.readPage(number)
@@ -396,7 +498,7 @@ internal class PdfReflowEngine(private val context: Context) {
         output: File,
         shouldStop: suspend () -> PdfConversionStop?,
     ): PdfConversionStop {
-        val fixedLayout = mode == "Images" || mode == "Hybrid"
+        val fixedLayout = mode == "Images" || mode == "Hybrid" || mode == "Positioned"
         val parent = output.absoluteFile.parentFile ?: error("Could not create the EPUB output directory.")
         if (!parent.exists() && !parent.mkdirs()) error("Could not create the EPUB output directory.")
         if (output.exists() && !output.delete()) error("Could not replace the previous EPUB output.")
@@ -430,7 +532,7 @@ internal class PdfReflowEngine(private val context: Context) {
                     var pendingLastLine = ""
                     var pageAnchorWritten = false
                     fun writePageAnchor(pageNumber: Int) {
-                        val anchorStyle = if (mode == "Hybrid") " style=\"position:absolute;top:0;left:0;\"" else ""
+                        val anchorStyle = if (mode == "Hybrid" || mode == "Positioned") " style=\"position:absolute;top:0;left:0;\"" else ""
                         zip.write("<span id=\"pdf-page-$pageNumber\"$anchorStyle></span>".toByteArray(Charsets.UTF_8))
                     }
                     fun flushParagraph() {
@@ -503,11 +605,14 @@ internal class PdfReflowEngine(private val context: Context) {
                             writePageAnchor(pageNumber)
                             pageAnchorWritten = true
                             if (record.imageFile != null) {
-                                val imageHtml = if (mode == "Hybrid") hybridPageHtml(record, pageNumber) else if (mode == "Images") "<img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber\" style=\"display:block;width:100%;height:100%;object-fit:contain;\"/>" else "<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>"
+                                val imageHtml = if (mode == "Hybrid") hybridPageHtml(record, pageNumber) else if (mode == "Images" || mode == "Positioned") "<img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber\" style=\"display:block;width:100%;height:100%;object-fit:contain;\"/>" else "<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>"
                                 zip.write(imageHtml.toByteArray(Charsets.UTF_8))
                             } else {
                                 zip.write("<p>Page $pageNumber could not be reflowed.</p>".toByteArray(Charsets.UTF_8))
                             }
+                        } else if (mode == "Positioned") {
+                            writePageAnchor(pageNumber)
+                            zip.write(positionedPageHtml(record).toByteArray(Charsets.UTF_8))
                         } else {
                             val lines = record.lines.filterNot { PdfReflowRules.isRepeatedEdge(it, record, repeatedEdges) }
                                 .filterNot { heading != null && it == heading.line }

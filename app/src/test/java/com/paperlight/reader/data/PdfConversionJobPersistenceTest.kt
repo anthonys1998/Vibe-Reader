@@ -74,6 +74,17 @@ class PdfConversionJobPersistenceTest {
             dao.resumePdfConversionJob("pdf-a", 20L, retry = true)?.status)
     }
 
+    @Test fun positionedModePersistsAcrossPauseAndResume() = runBlocking {
+        val dao = database.bookDao()
+        dao.insertPdfConversionJob(job("positioned").copy(mode = PdfEpubMode.Positioned.name))
+        val claimed = requireNotNull(dao.claimNextPdfConversionJob("runner-positioned", "WORKER", 10L))
+        assertEquals("Positioned", claimed.mode)
+        dao.requestPausePdfConversionJob(claimed.id, 11L)
+        dao.settlePdfConversionJobRequest(claimed.id, "runner-positioned", 12L)
+        val resumed = requireNotNull(dao.resumePdfConversionJob(claimed.id, 13L))
+        assertEquals(PdfEpubMode.Positioned, PdfEpubMode.valueOf(resumed.mode))
+    }
+
     @Test fun generatedBookAndJobFinishCommitTogetherWithStableResultId() = runBlocking {
         val dao = database.bookDao()
         val queued = job("pdf-import")
