@@ -97,6 +97,7 @@ internal fun importReadingFont(context: Context, uri: Uri): String? {
     return fontData(bytes)?.also { customFontFile(context).writeBytes(bytes) }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReadingAppearanceDialog(
     value: ReadingAppearance,
@@ -117,12 +118,12 @@ internal fun ReadingAppearanceDialog(
         textContentColor = palette.ink,
         title = { Text("Appearance") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Page color", style = MaterialTheme.typography.labelLarge)
                 if (eInkMode) {
                     Text("E-Ink mode uses black text on a white page.", style = MaterialTheme.typography.bodySmall)
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("Light", "Dark").forEachIndexed { index, label ->
                             FilterChip(selected = theme == index, onClick = { onTheme(index) }, label = { Text(label) })
                         }
@@ -135,19 +136,16 @@ internal fun ReadingAppearanceDialog(
                     }
                     Switch(checked = eInkMode, onCheckedChange = onEInkMode)
                 }
-                if (eInkMode) {
-                    Text("Paper textures and animated page turns are disabled while E-Ink mode is on.",
-                        style = MaterialTheme.typography.bodySmall)
-                } else {
+                if (!eInkMode) {
                     TexturePicker(value.texture, palette.paper, palette.ink) { onChange(value.copy(texture = it)) }
                 }
                 Text("Typeface", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("serif" to "Serif", "sans-serif" to "Sans", "monospace" to "Mono").forEach { (font, label) ->
                         FilterChip(selected = value.font == font, onClick = { onChange(value.copy(font = font)) }, label = { Text(label) })
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (hasFont) FilterChip(selected = value.font == "custom",
                         onClick = { onChange(value.copy(font = "custom")) }, label = { Text("Imported font") })
                     TextButton(onClick = onImport) { Text("Import font", color = palette.accent) }
@@ -168,7 +166,7 @@ internal fun ReadingAppearanceDialog(
                     onChange(value.copy(paragraphSpacing = it))
                 }
                 Text("Alignment", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("original" to "Book", "start" to "Start", "justify" to "Justify").forEach { (alignment, label) ->
                         FilterChip(selected = value.alignment == alignment, onClick = { onChange(value.copy(alignment = alignment)) },
                             label = { Text(label) })

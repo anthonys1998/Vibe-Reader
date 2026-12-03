@@ -610,7 +610,7 @@ fun EpubReaderScreen(
                             ReaderBottomAction(Icons.Rounded.List, "Contents") { showContents = true }
                             ReaderBottomAction(Icons.Rounded.TextFields, "Type") { showAppearance = true }
                             ReaderBottomAction(if (themeMode == 0) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                                if (themeMode == 0) "Dark" else "Light") { themeMode = 1 - themeMode }
+                                if (themeMode == 0) "Dark" else "Light", enabled = !eInkMode) { themeMode = 1 - themeMode }
                             ReaderBottomAction(Icons.Rounded.Search, "Search") { showSearch = true }
                             ReaderBottomAction(Icons.Rounded.Edit, "Notes") { showNotes = true }
                             ReaderBottomAction(Icons.Rounded.PlayArrow, if (speech.speaking) "Stop" else "Listen",
@@ -1191,10 +1191,47 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  }
  const layout=document.createElement('style');
  document.head.appendChild(layout);
- function configureMode(){
+ // Older converted books contain fixed-width invisible word boxes. Fit the
+ // glyphs to those boxes without clipping so selection follows the page image.
+ const hybridWidths=new WeakMap();
+ function fitHybridWords(){
+   if(!hybridPage) return;
+   const spans=Array.from(hybridPage.querySelectorAll('span')).filter(span=>getComputedStyle(span).position==='absolute');
+   for(const span of spans){
+     if(!hybridWidths.has(span)) hybridWidths.set(span,span.style.getPropertyValue('width'));
+     span.style.removeProperty('transform');
+     span.style.setProperty('width',hybridWidths.get(span),'important');
+   }
+   const range=document.createRange();
+   const metrics=spans.map(span=>{
+     const target=span.getBoundingClientRect();
+     range.selectNodeContents(span);
+     return {span,target,actual:range.getBoundingClientRect(),width:span.offsetWidth,height:span.offsetHeight};
+   });
+   for(const {span,target,actual,width,height} of metrics){
+     if(target.width<=0||target.height<=0||actual.width<=0||actual.height<=0) continue;
+     const scaleX=target.width/actual.width, scaleY=target.height/actual.height;
+     const shiftY=(target.top-actual.top)*height/target.height*scaleY;
+     span.style.setProperty('width',(width/scaleX)+'px','important');
+     span.style.setProperty('transform-origin','left top','important');
+     span.style.setProperty('transform','translateY('+shiftY+'px) scale('+scaleX+','+scaleY+')','important');
+   }
+ }
+
+ function viewportSize(){
    const ratio=window.devicePixelRatio||1;
-   const width=window.innerWidth||Math.round($widthPx/ratio);
-   const height=window.innerHeight>48?window.innerHeight:Math.round($heightPx/ratio);
+   const visual=window.visualViewport;
+   // A fixed-layout page can expand the mobile layout viewport before the
+   // reader scales it. The visual viewport is the real screen at unit zoom.
+   if(fullCanvas&&visual&&Math.abs(visual.scale-1)<.01&&visual.width>0&&visual.height>48)
+     return [visual.width,visual.height];
+   if(fullCanvas&&visual&&visual.scale!==1&&layoutWidth&&layoutHeight)
+     return [layoutWidth,layoutHeight];
+   return [(fullCanvas&&document.documentElement?.clientWidth)||window.innerWidth||Math.round($widthPx/ratio),
+     window.innerHeight>48?window.innerHeight:Math.round($heightPx/ratio)];
+ }
+ function configureMode(){
+   const [width,height]=viewportSize();
    layoutWidth=width; layoutHeight=height;
    const margin=fullCanvas?0:Math.min(type.margins,Math.floor(Math.min(width,height)/4));
    const topInset=fullCanvas?0:Math.min(margin+16,Math.floor(height/3));
@@ -1257,13 +1294,21 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      .paperlight-content.paperlight-hybrid{display:flex!important;align-items:center!important;justify-content:center!important;height:${'$'}{contentHeight}px!important;columns:auto!important;}
      .paperlight-content .pdf-hybrid-page{margin:auto!important;break-inside:avoid!important;flex:none!important;}
      .paperlight-content .pdf-hybrid-page img{width:100%!important;height:100%!important;max-height:none!important;object-fit:fill!important;}
-     .paperlight-content .pdf-hybrid-page span{color:transparent!important;background:transparent!important;line-height:1!important;letter-spacing:normal!important;}
+     .paperlight-content .pdf-hybrid-page span{color:transparent!important;background:transparent!important;line-height:1!important;letter-spacing:normal!important;overflow:visible!important;}
+     .paperlight-hybrid mark[data-paperlight-note]{color:transparent!important;}
+     .paperlight-hybrid ::selection{color:transparent!important;background:rgba(70,130,210,.35)!important;}
+     .paperlight-hybrid ::highlight(paperlight-note){color:transparent!important;background:rgba(255,214,100,.45)!important;}
+     .paperlight-hybrid ::highlight(paperlight-search){color:transparent!important;background:rgba(141,231,242,.45)!important;}
+     .paperlight-hybrid ::highlight(paperlight-green){color:transparent!important;background:rgba(172,228,174,.45)!important;}
+     .paperlight-hybrid ::highlight(paperlight-blue){color:transparent!important;background:rgba(155,217,250,.45)!important;}
+     .paperlight-hybrid ::highlight(paperlight-pink){color:transparent!important;background:rgba(255,185,208,.45)!important;}
      .paperlight-content pre{white-space:pre-wrap!important;}
      .paperlight-content table{max-width:100%!important;overflow-wrap:anywhere!important;}
      .paperlight-content img,.paperlight-content svg,.paperlight-content video{
        max-height:${'$'}{contentHeight}px!important;
      }
    `;
+   fitHybridWords();
    measurePages();
  }
  function measurePages(){
@@ -1661,7 +1706,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
        range.setEnd(node,b);
        const mark=document.createElement('mark');
        mark.setAttribute('data-paperlight-note','');
-       mark.style.setProperty('background-color',highlightColors[span[2]]||highlightColors.yellow,'important');
+       mark.style.setProperty('background-color',(highlightColors[span[2]]||highlightColors.yellow)+(hybridPage?'73':''),'important');
        range.surroundContents(mark);
      }
    }
@@ -1911,7 +1956,8 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  window.paperlightFont=scale=>window.paperlightSetAppearance({...type,size:scale});
  let reportTimer;
  window.addEventListener('resize',()=>{
-   if(window.innerWidth===layoutWidth&&window.innerHeight===layoutHeight) return;
+   const [width,height]=viewportSize();
+   if(width===layoutWidth&&height===layoutHeight) return;
    reflow(()=>{});
  });
  viewport.addEventListener('scroll',()=>{

@@ -17,7 +17,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import com.paperlight.reader.data.PdfPageSource
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
@@ -58,7 +58,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,15 +75,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-private data class ImageReaderPalette(val paper: Color, val ink: Color, val panel: Color, val accent: Color)
-
-private fun imageReaderPalette(dark: Boolean) = if (dark) ImageReaderPalette(
-    Color(0xFF1D201F), Color(0xFFE1DFD5), Color(0xFF292D2B), Color(0xFFB4CA9A)
-) else ImageReaderPalette(
-    Color(0xFFF9F9F5), Color(0xFF2C302E), Color(0xFFE8EBE6), Color(0xFF395F55)
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgress: (Float) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -106,8 +97,7 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
     var swipeCommitted by remember { mutableStateOf(false) }
     var turnStartFraction by remember { mutableFloatStateOf(0f) }
     ReaderImmersiveMode(dark && !eInkMode)
-    val palette = if (eInkMode) ImageReaderPalette(Color.White, Color.Black, Color.White, Color.Black)
-        else imageReaderPalette(dark)
+    val palette = if (eInkMode) eInkPalette else readerPalettes[if (dark) 1 else 0]
     var barsVisible by rememberSaveable { mutableStateOf(false) }
     var singleTap by remember { mutableStateOf(preferences.getBoolean("singleTapBars", false)) }
     var fitWidth by remember { mutableStateOf(preferences.getBoolean("imageFitWidth", false)) }
@@ -194,7 +184,7 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
             latestProgress(position)
         }
     }
-    ReaderTheme(ReaderPalette(palette.paper, palette.ink, palette.panel, palette.accent), dark && !eInkMode) {
+    ReaderTheme(palette, dark && !eInkMode) {
     Box(Modifier.fillMaxSize().background(palette.paper)) {
         Box(Modifier.fillMaxSize().padding(bottom = 48.dp).clipToBounds()
             .pointerInput(singleTap) {
@@ -396,10 +386,13 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
                 IconButton(enabled = ready && requested > 0, onClick = { goTo(requested - 1) }) {
                     Icon(Icons.Rounded.ChevronLeft, "Previous page", tint = palette.ink.copy(alpha = if (ready && requested > 0) 1f else .38f))
                 }
-                Column(Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "Browse pages") { thumbnailsVisible = true }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Text("${(scrubPage?.toInt() ?: requested) + 1} / ${current.count}", color = palette.ink,
-                        style = MaterialTheme.typography.labelLarge)
-                    Text("${(position * 100).toInt()}%", color = palette.ink,
+                Column(Modifier.widthIn(min = 96.dp).heightIn(min = 48.dp).clickable(onClickLabel = "Browse pages") { thumbnailsVisible = true }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Page ${(scrubPage?.toInt() ?: requested) + 1} / ${current.count}", color = palette.ink,
+                            style = MaterialTheme.typography.labelLarge)
+                        Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, tint = palette.ink)
+                    }
+                    Text("${(((scrubPage ?: requested.toFloat()) / (current.count - 1).coerceAtLeast(1)) * 100).toInt()}%", color = palette.ink,
                         style = MaterialTheme.typography.labelSmall)
                 }
                 IconButton(enabled = ready && requested + 1 < current.count, onClick = { goTo(requested + 1) }) {
@@ -413,7 +406,6 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
                 val index = if (continuous) scrollState.firstVisibleItemIndex else page?.index ?: return@IconButton
                 editingNote = ReaderAnnotation(UUID.randomUUID().toString(), index, 0, 0, "Page ${index + 1}", "")
             }) { Icon(Icons.Rounded.NoteAdd, "Add page note") }
-            IconButton(onClick = { thumbnailsVisible = true }) { Icon(Icons.Rounded.GridView, "Browse pages") }
             IconButton(onClick = { notesVisible = true }) { Icon(Icons.Rounded.Notes, "Notes and bookmarks") }
             IconButton(enabled = ready, onClick = { toggleBookmark() }) {
                 val bookmarked = bookmarks.any { it.chapter == (if (continuous) scrollState.firstVisibleItemIndex else page?.index) }
@@ -424,8 +416,10 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
                     Icon(Icons.Rounded.AspectRatio, if (fitWidth) "Fit whole page" else "Fit page width")
                 }
             }
-            IconButton(onClick = { dark = !dark; preferences.edit().putInt("lightDarkPalette", if (dark) 1 else 0).apply() }) {
-                Icon(if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, if (dark) "Light mode" else "Dark mode")
+            if (!eInkMode) {
+                IconButton(onClick = { dark = !dark; preferences.edit().putInt("lightDarkPalette", if (dark) 1 else 0).apply() }) {
+                    Icon(if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, if (dark) "Light mode" else "Dark mode")
+                }
             }
         }
         }
@@ -462,7 +456,7 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!continuous) {
                 Text("Page fit", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !fitWidth, onClick = { fitWidth = false; zoom = 1f; pan = Offset.Zero; preferences.edit().putBoolean("imageFitWidth", false).apply() }, label = { Text("Whole page") })
                     FilterChip(selected = fitWidth, onClick = { fitWidth = true; zoom = 1f; pan = Offset.Zero; preferences.edit().putBoolean("imageFitWidth", true).apply() }, label = { Text("Page width") })
                 }
@@ -472,12 +466,12 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
                     settingsVisible = false
                 }) { Text("Select page text") }
                 Text("Show reading controls", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !singleTap, onClick = { singleTap = false; preferences.edit().putBoolean("singleTapBars", false).apply() }, label = { Text("Double tap") })
                     FilterChip(selected = singleTap, onClick = { singleTap = true; preferences.edit().putBoolean("singleTapBars", true).apply() }, label = { Text("Single tap") })
                 }
                 Text("Reading mode", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !continuous, onClick = { continuous = false; zoom = 1f; pan = Offset.Zero; preferences.edit().putBoolean(readingModeKey, false).apply() }, label = { Text("Pages") })
                     FilterChip(selected = continuous, onClick = { continuous = true; zoom = 1f; pan = Offset.Zero; preferences.edit().putBoolean(readingModeKey, true).apply() }, label = { Text("Scroll") })
                 }

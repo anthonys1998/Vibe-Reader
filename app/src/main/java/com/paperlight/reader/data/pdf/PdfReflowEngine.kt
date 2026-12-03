@@ -313,9 +313,9 @@ internal class PdfReflowEngine(private val context: Context) {
         fun percent(value: Float, total: Float): String = java.lang.String.format(java.util.Locale.US, "%.4f", value / total * 100f)
         return buildString {
             append("<div class=\"pdf-hybrid-page\" data-width=\"$width\" data-height=\"$height\" style=\"position:relative;width:${width}px;height:${height}px;overflow:hidden;\">")
-            append("<img src=\"page-$number.jpg\" alt=\"PDF page $number\" style=\"display:block;width:100%;height:100%;\"/>")
+            append("<img src=\"page-$number.jpg\" alt=\"PDF page $number\" style=\"display:block;width:100%;height:100%;max-width:none;max-height:none;object-fit:fill;\"/>")
             page.lines.forEach { word ->
-                append("<span style=\"position:absolute;left:${percent(word.x, page.width)}%;top:${percent(word.y, page.height)}%;width:${percent(word.width, page.width)}%;height:${percent(word.fontSize, page.height)}%;font-size:${word.fontSize.coerceAtLeast(1f)}px;line-height:1;color:transparent;white-space:pre;overflow:hidden;\">${xml(word.text)}</span> ")
+                append("<span class=\"pdf-hybrid-word\" style=\"position:absolute;left:${percent(word.x, page.width)}%;top:${percent(word.y, page.height)}%;width:${percent(word.width, page.width)}%;height:${percent(word.fontSize, page.height)}%;font-size:${(word.fontSize * height / page.height).coerceAtLeast(1f)}px;line-height:1;color:transparent;-webkit-text-fill-color:transparent;white-space:pre;overflow:visible;\">${xml(word.text)}</span> ")
             }
             append("</div>")
         }
@@ -430,7 +430,8 @@ internal class PdfReflowEngine(private val context: Context) {
                     var pendingLastLine = ""
                     var pageAnchorWritten = false
                     fun writePageAnchor(pageNumber: Int) {
-                        zip.write("<span id=\"pdf-page-$pageNumber\"></span>".toByteArray(Charsets.UTF_8))
+                        val anchorStyle = if (mode == "Hybrid") " style=\"position:absolute;top:0;left:0;\"" else ""
+                        zip.write("<span id=\"pdf-page-$pageNumber\"$anchorStyle></span>".toByteArray(Charsets.UTF_8))
                     }
                     fun flushParagraph() {
                         val pending = pendingParagraph ?: return
@@ -480,7 +481,8 @@ internal class PdfReflowEngine(private val context: Context) {
                         val viewport = if (fixedLayout) "<meta name=\"viewport\" content=\"width=${page.width.roundToInt().coerceAtLeast(1)},height=${page.height.roundToInt().coerceAtLeast(1)}\"/>" else ""
                         val body = if (fixedLayout) "<body style=\"margin:0;padding:0;width:${page.width.roundToInt().coerceAtLeast(1)}px;height:${page.height.roundToInt().coerceAtLeast(1)}px;overflow:hidden;\">" else "<body><h1>${xml(sectionTitle)}</h1>"
                         val htmlStyle = if (fixedLayout) " style=\"margin:0;padding:0;width:${page.width.roundToInt().coerceAtLeast(1)}px;height:${page.height.roundToInt().coerceAtLeast(1)}px;\"" else ""
-                        val html = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"${xml(language)}\"$htmlStyle><head><title>${xml(sectionTitle)}</title><meta charset=\"UTF-8\"/>$viewport</head>$body"
+                        val hybridStyle = if (mode == "Hybrid") "<style type=\"text/css\">.pdf-hybrid-word::selection { color: transparent; -webkit-text-fill-color: transparent; text-shadow: none; background: rgba(80, 140, 255, 0.3); }</style>" else ""
+                        val html = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"${xml(language)}\"$htmlStyle><head><title>${xml(sectionTitle)}</title><meta charset=\"UTF-8\"/>$viewport$hybridStyle</head>$body"
                         zip.putNextEntry(ZipEntry(section.path))
                         zip.write(html.toByteArray(Charsets.UTF_8))
                     }
