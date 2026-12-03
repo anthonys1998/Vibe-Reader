@@ -79,6 +79,62 @@ class PdfReflowEngineTest {
     }
 
     @Test
+    fun positionedOverridesAndChapterMarkersControlPagesAndNavigation() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 2) { document, pages ->
+            drawLine(document, pages[0], "First page native content", 700f)
+            drawLine(document, pages[1], "Second page native content", 700f)
+            document.documentCatalog.documentOutline = PDDocumentOutline().apply {
+                addLast(PDOutlineItem().apply { title = "Original bookmark"; destination = PDPageFitDestination().apply { page = pages[0] } })
+            }
+            document.protect(StandardProtectionPolicy("owner", "", AccessPermission()).apply { encryptionKeyLength = 128 })
+        }
+        val engine = PdfReflowEngine(context)
+        val options = PdfPositionedOptions(
+            ranges = listOf(PdfPositionedRange(1, 2, PdfPositionedOverride.KeepImage), PdfPositionedRange(1, 1, PdfPositionedOverride.Rebuild)),
+            chapters = listOf(PdfPositionedChapter("Custom & chapter", 2)),
+        )
+        assertEquals(options, PdfPositionedOptionsCodec.decode(PdfPositionedOptionsCodec.encode(options)))
+        assertEquals(emptyList<PdfPositionedChapter>(), PdfPositionedOptionsCodec.decode(PdfPositionedOptionsCodec.encode(PdfPositionedOptions(chapters = emptyList()))).chapters)
+        val preview = engine.preview(input, 1, override = PdfPositionedOverride.Rebuild)
+        try {
+            assertTrue(!preview.page.imageFallback)
+            assertEquals("Original bookmark", preview.outlines.single().title)
+        } finally { preview.imageFile.delete() }
+        val output = File(temporaryFolder.root, "overrides.epub")
+        val result = engine.convert(input, output, "Fixture", "Positioned", File(temporaryFolder.root, "overrides-checkpoint"), { null }, { _, _, _ -> }, positionedOptions = options)
+        assertEquals(listOf(2), (result as PdfConversionResult.Completed).fallbackPageNumbers)
+        ZipFile(output).use { zip ->
+            val nav = zip.getInputStream(zip.getEntry("EPUB/nav.xhtml")).bufferedReader().use { it.readText() }
+            val opf = zip.getInputStream(zip.getEntry("EPUB/book.opf")).bufferedReader().use { it.readText() }
+            assertTrue(nav.contains("chapter-0002.xhtml#pdf-page-2\">Custom &amp; chapter"))
+            assertTrue(!nav.contains("Original bookmark"))
+            assertEquals(2, Regex("<itemref ").findAll(opf).count())
+            assertTrue(zip.getEntry("EPUB/page-1.jpg") == null)
+            assertTrue(zip.getEntry("EPUB/page-2.jpg") != null)
+        }
+    }
+
+    @Test
+    fun thumbnailRespectsBoundsAndPassword() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 1) { document, pages ->
+            drawLine(document, pages[0], "Thumbnail", 700f)
+            document.protect(StandardProtectionPolicy("owner", "secret", AccessPermission()).apply { encryptionKeyLength = 128 })
+        }
+        val engine = PdfReflowEngine(context)
+        val failure = runCatching { engine.thumbnail(input, 1, "wrong") }.exceptionOrNull()
+        assertEquals(PDF_PASSWORD_ERROR, failure?.message)
+        val bitmap = engine.thumbnail(input, 1, "secret")
+        try {
+            assertTrue(bitmap.width in 1..240)
+            assertTrue(bitmap.height in 1..320)
+        } finally { bitmap.recycle() }
+    }
+
+    @Test
     fun positionedRejectsInvisibleTextAndBlankPages() {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)

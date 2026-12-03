@@ -4,6 +4,7 @@ import android.content.Context
 import com.paperlight.reader.data.pdf.PdfConversionResult
 import com.paperlight.reader.data.pdf.PdfConversionStage
 import com.paperlight.reader.data.pdf.PdfConversionStop
+import com.paperlight.reader.data.pdf.PdfPositionedOptions
 import com.paperlight.reader.data.pdf.PdfReflowEngine
 import java.io.File
 import java.util.UUID
@@ -57,6 +58,7 @@ internal class PdfEpubConverter(private val context: Context) {
         shouldStop: suspend () -> PdfConversionStop?,
         onCheckpointProgress: suspend (PdfConversionStage, Int, Int) -> Unit,
         password: String = "",
+        positionedOptions: PdfPositionedOptions = PdfPositionedOptions(),
     ): PdfConversionResult = engine.convert(
         inputSnapshot = inputSnapshot,
         output = destination,
@@ -66,5 +68,6 @@ internal class PdfEpubConverter(private val context: Context) {
         shouldStop = shouldStop,
         onCheckpointProgress = onCheckpointProgress,
         password = password,
+        positionedOptions = positionedOptions,
     )
 }

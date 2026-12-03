@@ -15,6 +15,7 @@ internal class PdfEpubCheckpointStore(
     private val sourceSha256: String,
     private val mode: String,
     private val totalPages: Int,
+    private val optionsIdentity: String = "",
 ) {
     companion object {
         const val VERSION = 3
@@ -31,6 +32,8 @@ internal class PdfEpubCheckpointStore(
         private const val MAX_CHECKPOINT_BYTES = 512L * 1024L * 1024L
     }
 
+    private val optionsFingerprint = if (optionsIdentity.isEmpty()) "" else MessageDigest.getInstance("SHA-256")
+        .digest(optionsIdentity.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     private var usedBytes = 0L
     private val verifiedImagePages = mutableSetOf<Int>()
 
@@ -185,10 +188,13 @@ internal class PdfEpubCheckpointStore(
     private fun validateManifest(file: File) {
         DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
             require(input.readInt() == MANIFEST_MAGIC) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
-            require(input.readInt() in LEGACY_VERSION..VERSION) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
+            val manifestVersion = input.readInt()
+            require(manifestVersion in LEGACY_VERSION..4) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
             require(input.readUTF() == sourceSha256 && input.readUTF() == mode && input.readInt() == totalPages) {
                 "PDF checkpoint does not match this input and conversion mode; reset this conversion to continue."
             }
+            val savedIdentity = if (manifestVersion >= 4) input.readUTF() else ""
+            require(savedIdentity == optionsFingerprint) { "PDF checkpoint options changed; reset this conversion to continue." }
             require(input.read() == -1) { "PDF checkpoint manifest is damaged; reset this conversion to continue." }
         }
     }
@@ -199,10 +205,11 @@ internal class PdfEpubCheckpointStore(
             FileOutputStream(temporary).use { stream ->
                 DataOutputStream(BufferedOutputStream(stream)).use { output ->
                     output.writeInt(MANIFEST_MAGIC)
-                    output.writeInt(VERSION)
+                    output.writeInt(if (optionsIdentity.isEmpty()) VERSION else 4)
                     output.writeUTF(sourceSha256)
                     output.writeUTF(mode)
                     output.writeInt(totalPages)
+                    if (optionsIdentity.isNotEmpty()) output.writeUTF(optionsFingerprint)
                     output.flush()
                     stream.fd.sync()
                 }

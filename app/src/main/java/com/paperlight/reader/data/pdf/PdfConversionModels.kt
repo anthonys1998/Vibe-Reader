@@ -55,3 +55,18 @@ data class PdfPageRecord(
 )
 
 data class PdfOutlineEntry(val pageNumber: Int, val title: String, val level: Int)
+
+enum class PdfPositionedOverride { Auto, Rebuild, KeepImage }
+data class PdfPositionedRange(val startPage: Int, val endPage: Int, val override: PdfPositionedOverride)
+data class PdfPositionedChapter(val title: String, val startPage: Int)
+data class PdfPositionedOptions(
+    val ranges: List<PdfPositionedRange> = emptyList(),
+    val chapters: List<PdfPositionedChapter>? = null,
+)
+data class PdfPositionedPreview(
+    val imageFile: File,
+    val page: PdfPageRecord,
+    val diagnostic: String,
+    val outlines: List<PdfPositionedChapter>,
+    val totalPages: Int,
+)

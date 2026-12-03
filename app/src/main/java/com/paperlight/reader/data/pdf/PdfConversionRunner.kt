@@ -45,6 +45,7 @@ class PdfConversionRunner(private val context: Context, private val repository: 
                     mode = mode,
                     checkpointDirectory = checkpointDirectory,
                     password = PdfPasswordStore(context).read(job.id),
+                    positionedOptions = PdfPositionedOptionsCodec.decode(job.optionsJson),
                     shouldStop = {
                         val current = repository.pdfConversionJobById(job.id)
                             ?: throw CancellationException("This PDF conversion job no longer exists.")

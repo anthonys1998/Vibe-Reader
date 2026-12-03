@@ -12,6 +12,8 @@ import java.util.UUID
 import java.util.zip.ZipFile
 import androidx.core.content.ContextCompat
 import com.paperlight.reader.data.pdf.PdfConversionRecoveryWorker
+import com.paperlight.reader.data.pdf.PdfPositionedOptions
+import com.paperlight.reader.data.pdf.PdfPositionedOptionsCodec
 import com.paperlight.reader.data.pdf.PdfConversionService
 import com.paperlight.reader.webnovel.WebNovelEpubUtility
 import com.paperlight.reader.webnovel.WebNovelChapterManifestCodec
@@ -306,6 +308,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         libraryId: String = "default",
         mode: PdfEpubMode = PdfEpubMode.Images,
         password: String = "",
+        options: PdfPositionedOptions = PdfPositionedOptions(),
     ): PdfConversionJobEntity = withContext(Dispatchers.IO) {
         val job = withLibraryOperation {
             ensureDefaultLibraryUnlocked()
@@ -320,7 +323,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
                     else requireNotNull(context.contentResolver.openInputStream(sourceUri)) { "Unable to open the selected PDF." }
                 val snapshot = source.use { copyAndHashPdfInput(it, temporary) }
                 validatePdfSnapshot(temporary, snapshot.first)
-                enqueuePdfSnapshotUnlocked(temporary, name, snapshot.first, snapshot.second, libraryId, mode, password)
+                enqueuePdfSnapshotUnlocked(temporary, name, snapshot.first, snapshot.second, libraryId, mode, password, options)
             } catch (failure: Exception) {
                 temporary.delete()
                 throw failure
@@ -334,6 +337,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         bookId: String,
         mode: PdfEpubMode = PdfEpubMode.Images,
         password: String = "",
+        options: PdfPositionedOptions = PdfPositionedOptions(),
     ): PdfConversionJobEntity = withContext(Dispatchers.IO) {
         val job = withLibraryOperation {
             val book = requireNotNull(dao.bookById(bookId)) { "That book no longer exists." }
@@ -347,7 +351,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
                 val snapshot = source.inputStream().use { copyAndHashPdfInput(it, temporary) }
                 validatePdfSnapshot(temporary, snapshot.first)
                 enqueuePdfSnapshotUnlocked(temporary, book.fileName.ifBlank { source.name }, snapshot.first,
-                    snapshot.second, book.libraryId, mode, password)
+                    snapshot.second, book.libraryId, mode, password, options)
             } catch (failure: Exception) {
                 temporary.delete()
                 throw failure
@@ -355,6 +359,23 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         }
         activatePdfJob(job)
         job
+    }
+
+    suspend fun copyPdfPreviewSnapshot(sourceUri: Uri?, bookId: String?, destination: File) = withContext(Dispatchers.IO) {
+        require((sourceUri == null) != (bookId == null)) { "Choose one PDF source." }
+        try {
+            val source = if (bookId != null) {
+                val book = requireNotNull(dao.bookById(bookId)) { "That book no longer exists." }
+                require(book.format == "PDF") { "Choose a PDF book." }
+                File(book.localPath).inputStream()
+            } else if (sourceUri!!.scheme == "file") File(requireNotNull(sourceUri.path)).inputStream()
+            else requireNotNull(context.contentResolver.openInputStream(sourceUri)) { "Unable to open the selected PDF." }
+            val snapshot = source.use { copyAndHashPdfInput(it, destination) }
+            validatePdfSnapshot(destination, snapshot.first)
+        } catch (failure: Exception) {
+            destination.delete()
+            throw failure
+        }
     }
 
     private suspend fun enqueuePdfSnapshotUnlocked(
@@ -365,8 +386,9 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         libraryId: String,
         mode: PdfEpubMode,
         password: String,
+        options: PdfPositionedOptions,
     ): PdfConversionJobEntity {
-        val optionsJson = "{}"
+        val optionsJson = PdfPositionedOptionsCodec.encode(if (mode == PdfEpubMode.Positioned) options else PdfPositionedOptions())
         dao.matchingPdfConversionJob(hash, mode.name, optionsJson, libraryId)?.let { existing ->
             if (existing.status != PdfConversionJobState.COMPLETED || dao.bookById(existing.resultBookId) != null) {
                 com.paperlight.reader.data.pdf.PdfPasswordStore(context).save(existing.id, password)

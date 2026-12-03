@@ -52,6 +52,21 @@ class PdfEpubCheckpointStoreTest {
     }
 
     @Test
+    fun positionedCheckpointBindsPageOverridesAndAcceptsLegacyDefaults() {
+        val hash = "a".repeat(64)
+        val legacy = temporaryFolder.newFolder("legacy-options")
+        PdfEpubCheckpointStore(legacy, hash, "Positioned", 1)
+        PdfEpubCheckpointStore(legacy, hash, "Positioned", 1, "")
+        assertFails { PdfEpubCheckpointStore(legacy, hash, "Positioned", 1, "1,1,KeepImage") }
+
+        val configured = temporaryFolder.newFolder("configured-options")
+        PdfEpubCheckpointStore(configured, hash, "Positioned", 1, "1,1,KeepImage")
+        PdfEpubCheckpointStore(configured, hash, "Positioned", 1, "1,1,KeepImage")
+        assertFails { PdfEpubCheckpointStore(configured, hash, "Positioned", 1, "1,1,Rebuild") }
+        assertFails { PdfEpubCheckpointStore(configured, hash, "Positioned", 1) }
+    }
+
+    @Test
     fun detectsDamagedRasterArtifactOnResume() {
         val directory = temporaryFolder.newFolder("damaged")
         val store = store(directory)

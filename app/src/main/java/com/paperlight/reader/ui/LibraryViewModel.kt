@@ -1,6 +1,8 @@
 package com.paperlight.reader.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.util.LruCache
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -11,6 +13,16 @@ import com.paperlight.reader.data.DiscoverySourceEntity
 import com.paperlight.reader.data.BackupProgress
 import com.paperlight.reader.data.BackupProgressStage
 import com.paperlight.reader.data.pdf.PdfConversionRecoveryWorker
+import com.paperlight.reader.data.pdf.PdfPositionedOptions
+import com.paperlight.reader.data.pdf.PdfPositionedOverride
+import com.paperlight.reader.data.pdf.PdfPositionedPreview
+import com.paperlight.reader.data.pdf.PdfReflowEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
 import com.paperlight.reader.data.PdfEpubMode
 import com.paperlight.reader.data.PdfConversionJobEntity
 import com.paperlight.reader.data.WebNovelJobEntity
@@ -460,7 +472,93 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
         job.status in setOf(WebNovelJobState.QUEUED, WebNovelJobState.PAUSED, WebNovelJobState.INTERRUPTED, WebNovelJobState.FAILED) ||
             job.status == WebNovelJobState.WAITING_RATE_LIMIT
 
-    fun enqueuePdfConversion(source: Uri, displayName: String, mode: PdfEpubMode, libraryId: String, password: String = "") {
+    private val pdfPreviewMutex = Mutex()
+    private val pdfPreviewGuard = Any()
+    private var pdfPreviewDirectory: File? = null
+    private var pdfPreviewSource: String? = null
+    private val pdfPreviewImages = mutableSetOf<File>()
+    private var pdfPreviewGeneration = 0
+    private val pdfThumbnails = object : LruCache<Pair<Int, String>, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: Pair<Int, String>, value: Bitmap): Int = value.byteCount
+    }
+
+    // Called with pdfPreviewMutex held so snapshot creation and cleanup cannot overlap.
+    private suspend fun positionedPdfSnapshot(source: Uri?, bookId: String?, generation: Int): File {
+        val key = bookId?.let { "book:$it" } ?: "uri:$source"
+        val dir = synchronized(pdfPreviewGuard) {
+            if (generation != pdfPreviewGeneration) throw kotlinx.coroutines.CancellationException("Preview closed")
+            if (pdfPreviewSource != key) {
+                pdfPreviewDirectory?.deleteRecursively()
+                pdfThumbnails.evictAll()
+                pdfPreviewDirectory = File(context.cacheDir, "pdf-preview-${UUID.randomUUID()}").apply { mkdirs() }
+                pdfPreviewSource = key
+            }
+            requireNotNull(pdfPreviewDirectory)
+        }
+        return File(dir, "source.pdf").also { snapshot ->
+            if (!snapshot.isFile) repository.copyPdfPreviewSnapshot(source, bookId, snapshot)
+        }
+    }
+
+    suspend fun loadPositionedPdfThumbnail(source: Uri?, bookId: String?, pageNumber: Int, password: String): Bitmap = withContext(Dispatchers.IO) {
+        val generation = synchronized(pdfPreviewGuard) { pdfPreviewGeneration }
+        pdfPreviewMutex.withLock {
+            val snapshot = positionedPdfSnapshot(source, bookId, generation)
+            val cacheKey = pageNumber to password
+            synchronized(pdfPreviewGuard) {
+                if (generation != pdfPreviewGeneration) throw kotlinx.coroutines.CancellationException("Preview closed")
+                pdfThumbnails.get(cacheKey)
+            }?.let { return@withLock it }
+            val bitmap = PdfReflowEngine(context.applicationContext).thumbnail(snapshot, pageNumber, password)
+            synchronized(pdfPreviewGuard) {
+                if (generation != pdfPreviewGeneration) {
+                    bitmap.recycle()
+                    throw kotlinx.coroutines.CancellationException("Preview closed")
+                }
+                pdfThumbnails.put(cacheKey, bitmap)
+            }
+            bitmap
+        }
+    }
+
+    suspend fun previewPositionedPdf(source: Uri?, bookId: String?, pageNumber: Int, password: String, override: PdfPositionedOverride): PdfPositionedPreview {
+        val generation = synchronized(pdfPreviewGuard) { pdfPreviewGeneration }
+        return pdfPreviewMutex.withLock {
+            val snapshot = positionedPdfSnapshot(source, bookId, generation)
+            val preview = PdfReflowEngine(context.applicationContext).preview(snapshot, pageNumber, password, override)
+            synchronized(pdfPreviewGuard) {
+                if (generation != pdfPreviewGeneration) {
+                    preview.imageFile.delete()
+                    throw kotlinx.coroutines.CancellationException("Preview closed")
+                }
+                pdfPreviewImages.forEach(File::delete)
+                pdfPreviewImages.clear()
+                pdfPreviewImages.add(preview.imageFile)
+            }
+            preview
+        }
+    }
+
+    fun clearPositionedPdfPreview() {
+        val old = synchronized(pdfPreviewGuard) {
+            pdfPreviewGeneration++
+            val directory = pdfPreviewDirectory
+            pdfPreviewDirectory = null
+            pdfPreviewSource = null
+            pdfThumbnails.evictAll()
+            pdfPreviewImages.forEach(File::delete)
+            pdfPreviewImages.clear()
+            directory
+        }
+        if (old != null) CoroutineScope(Dispatchers.IO).launch { pdfPreviewMutex.withLock { old.deleteRecursively() } }
+    }
+
+    override fun onCleared() {
+        clearPositionedPdfPreview()
+        super.onCleared()
+    }
+
+    fun enqueuePdfConversion(source: Uri, displayName: String, mode: PdfEpubMode, libraryId: String, password: String = "", options: PdfPositionedOptions = PdfPositionedOptions()) {
         if (!recoveryAllowsLibraryAction()) return
         viewModelScope.launch {
             try {
@@ -470,6 +568,7 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
                     libraryId = libraryId,
                     mode = mode,
                     password = password,
+                    options = options,
                 )
                 _message.value = "Queued ${job.sourceName} for PDF conversion."
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -480,11 +579,11 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
         }
     }
 
-    fun enqueueLibraryPdfConversion(bookId: String, mode: PdfEpubMode, password: String = "") {
+    fun enqueueLibraryPdfConversion(bookId: String, mode: PdfEpubMode, password: String = "", options: PdfPositionedOptions = PdfPositionedOptions()) {
         if (!recoveryAllowsLibraryAction()) return
         viewModelScope.launch {
             try {
-                val job = repository.enqueueLibraryPdfConversion(bookId, mode, password)
+                val job = repository.enqueueLibraryPdfConversion(bookId, mode, password, options)
                 _message.value = "Queued ${job.sourceName} for PDF conversion."
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled

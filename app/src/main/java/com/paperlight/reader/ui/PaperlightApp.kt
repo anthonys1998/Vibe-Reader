@@ -225,6 +225,7 @@ private fun PaperlightAppContent(
     var showPdfConversionJobs by rememberSaveable { mutableStateOf(false) }
     var showBookDiscovery by rememberSaveable { mutableStateOf(false) }
     var showWtrLab by rememberSaveable { mutableStateOf(false) }
+    var showPositionedPreview by remember { mutableStateOf(false) }
     var pendingPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPdfBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPdfDisplayName by rememberSaveable { mutableStateOf("") }
@@ -966,7 +967,7 @@ private fun PaperlightAppContent(
     if (showWtrLab) WtrLabBrowserScreen(onClose = { showWtrLab = false })
     }
 
-    if (pagerState.settledPage == 0 && (pendingPdfUri != null || pendingPdfBookId != null)) {
+    if (pagerState.settledPage == 0 && !showPositionedPreview && (pendingPdfUri != null || pendingPdfBookId != null)) {
         AlertDialog(
             onDismissRequest = { pendingPdfUri = null; pendingPdfBookId = null; pdfConversionPassword = ""; usePdfPassword = false },
             title = { Text("Convert PDF to EPUB") },
@@ -1012,6 +1013,9 @@ private fun PaperlightAppContent(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    if (pdfConversionMode == PdfEpubMode.Positioned) {
+                        showPositionedPreview = true
+                    } else {
                     val bookId = pendingPdfBookId
                     if (bookId != null) viewModel.enqueueLibraryPdfConversion(bookId, pdfConversionMode, pdfConversionPassword)
                     else pendingPdfUri?.let { sourceUri ->
@@ -1023,9 +1027,33 @@ private fun PaperlightAppContent(
                     pendingPdfBookId = null
                     selectedBooks = emptySet()
                     showPdfConversionJobs = true
-                }) { Text("Convert and add") }
+                    }
+                }) { Text(if (pdfConversionMode == PdfEpubMode.Positioned) "Preview" else "Convert and add") }
             },
             dismissButton = { TextButton(onClick = { pendingPdfUri = null; pendingPdfBookId = null; pdfConversionPassword = ""; usePdfPassword = false }) { Text("Cancel") } },
+        )
+    }
+    if (showPositionedPreview) {
+        PositionedPdfPreviewScreen(
+            viewModel = viewModel,
+            source = pendingPdfUri?.let(Uri::parse),
+            bookId = pendingPdfBookId,
+            password = pdfConversionPassword,
+            onBack = { showPositionedPreview = false },
+            onConvert = { options ->
+                val bookId = pendingPdfBookId
+                if (bookId != null) viewModel.enqueueLibraryPdfConversion(bookId, PdfEpubMode.Positioned, pdfConversionPassword, options)
+                else pendingPdfUri?.let { sourceUri ->
+                    viewModel.enqueuePdfConversion(Uri.parse(sourceUri), pendingPdfDisplayName, PdfEpubMode.Positioned, activeLibraryId ?: "default", pdfConversionPassword, options)
+                }
+                showPositionedPreview = false
+                pdfConversionPassword = ""
+                usePdfPassword = false
+                pendingPdfUri = null
+                pendingPdfBookId = null
+                selectedBooks = emptySet()
+                showPdfConversionJobs = true
+            },
         )
     }
     if (showStatistics) ReadingStatisticsDialog(books) { showStatistics = false }
