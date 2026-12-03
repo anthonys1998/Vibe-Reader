@@ -224,6 +224,7 @@ private fun PaperlightAppContent(
     var showWebNovelJobs by rememberSaveable { mutableStateOf(false) }
     var showPdfConversionJobs by rememberSaveable { mutableStateOf(false) }
     var showBookDiscovery by rememberSaveable { mutableStateOf(false) }
+    var showWtrLab by rememberSaveable { mutableStateOf(false) }
     var pendingPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPdfBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPdfDisplayName by rememberSaveable { mutableStateOf("") }
@@ -682,6 +683,10 @@ private fun PaperlightAppContent(
                     icon = { Icon(Icons.Rounded.Search, null) },
                     onClick = { selectedBooks = emptySet(); showWebNovelJobs = false; showBookDiscovery = true; scope.launch { drawer.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp))
+                NavigationDrawerItem(label = { Text("WTR-LAB") }, selected = false,
+                    icon = { Icon(Icons.Rounded.Link, null) },
+                    onClick = { showWtrLab = true; scope.launch { drawer.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp))
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 NavigationDrawerItem(label = { Text("Reading statistics") }, selected = false,
                     icon = { Icon(Icons.Rounded.BarChart, null) }, onClick = { showStatistics = true; scope.launch { drawer.close() } },
@@ -958,6 +963,7 @@ private fun PaperlightAppContent(
     }
 
     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+    if (showWtrLab) WtrLabBrowserScreen(onClose = { showWtrLab = false })
     }
 
     if (pagerState.settledPage == 0 && (pendingPdfUri != null || pendingPdfBookId != null)) {
