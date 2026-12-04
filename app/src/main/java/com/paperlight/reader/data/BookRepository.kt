@@ -224,14 +224,13 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
 
     suspend fun convertPdfToEpub(
         source: File,
-        fallbackTitle: String,
         mode: PdfEpubMode,
         libraryId: String,
         onProgress: (Int, Int) -> Unit,
     ): Result<BookEntity> {
         val destination = File(context.cacheDir, "converted-${UUID.randomUUID()}.epub")
         return try {
-            val (title, author) = PdfEpubConverter(context).convert(source, destination, fallbackTitle, mode, onProgress)
+            val (title, author) = PdfEpubConverter(context).convert(source, destination, pdfSourceTitle(source.name), mode, onProgress)
             importGeneratedEpub(destination, title, author, libraryId)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -244,7 +243,6 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
 
     suspend fun importPdfConversionEpub(
         file: File,
-        title: String,
         author: String,
         jobId: String,
         token: String,
@@ -267,7 +265,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
                 }
             }
             require(updatePdfConversionJobWarning(jobId, token, warning)) { "This conversion was stopped before import." }
-            importGeneratedEpub(file, title, author, job.libraryId, stableId = job.resultBookId,
+            importGeneratedEpub(file, pdfSourceTitle(job.sourceName), author, job.libraryId, stableId = job.resultBookId,
                 pdfConversionJob = jobId to token)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -388,8 +386,10 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         password: String,
         options: PdfPositionedOptions,
     ): PdfConversionJobEntity {
-        val optionsJson = PdfPositionedOptionsCodec.encode(if (mode == PdfEpubMode.Positioned) options else PdfPositionedOptions())
-        dao.matchingPdfConversionJob(hash, mode.name, optionsJson, libraryId)?.let { existing ->
+        val storedSourceName = sourceName.take(512)
+        val optionsJson = org.json.JSONObject(PdfPositionedOptionsCodec.encode(if (mode == PdfEpubMode.Positioned) options else PdfPositionedOptions()))
+            .put("coverRevision", 1).toString()
+        dao.matchingPdfConversionJob(hash, storedSourceName, mode.name, optionsJson, libraryId)?.let { existing ->
             if (existing.status != PdfConversionJobState.COMPLETED || dao.bookById(existing.resultBookId) != null) {
                 com.paperlight.reader.data.pdf.PdfPasswordStore(context).save(existing.id, password)
                 if (existing.autoRun) PdfConversionRecoveryWorker.schedule(context, existing)
@@ -412,7 +412,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         val existingBook = dao.bookById(resultBookId)
         val job = PdfConversionJobEntity(
             id = id,
-            sourceName = sourceName.take(512),
+            sourceName = storedSourceName,
             sourceSize = size,
             inputHash = hash,
             inputSnapshotPath = snapshotFile.absolutePath,

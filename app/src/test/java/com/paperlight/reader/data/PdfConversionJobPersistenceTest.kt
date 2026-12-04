@@ -3,6 +3,10 @@ package com.paperlight.reader.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.paperlight.reader.data.pdf.shouldYieldPdfWorkerSlice
+import com.paperlight.reader.data.pdf.PdfPositionedOptions
+import com.paperlight.reader.data.pdf.PdfPositionedOptionsCodec
+import com.paperlight.reader.data.pdf.PdfPositionedOverride
+import com.paperlight.reader.data.pdf.PdfPositionedRange
 import androidx.room.Room
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -85,6 +89,23 @@ class PdfConversionJobPersistenceTest {
         assertEquals(PdfEpubMode.Positioned, PdfEpubMode.valueOf(resumed.mode))
     }
 
+    @Test fun jobMatchingIncludesSourceNameAndCoverRevision() = runBlocking {
+        val dao = database.bookDao()
+        val original = job("legacy").copy(sourceName = "Original.PDF", optionsJson = "{}")
+        val revisedOptions = "{\"coverRevision\":1}"
+        dao.insertPdfConversionJob(original)
+        assertNull(dao.matchingPdfConversionJob(original.inputHash, original.sourceName, original.mode, revisedOptions, original.libraryId))
+        val revised = original.copy(id = "revised", optionsJson = revisedOptions)
+        dao.insertPdfConversionJob(revised)
+        assertEquals(revised.id, dao.matchingPdfConversionJob(original.inputHash, original.sourceName, original.mode, revisedOptions, original.libraryId)?.id)
+        assertNull(dao.matchingPdfConversionJob(original.inputHash, "Another.pdf", original.mode, revisedOptions, original.libraryId))
+        assertEquals(PdfPositionedOptions(), PdfPositionedOptionsCodec.decode(revisedOptions))
+        assertEquals(PdfPositionedOptions(), PdfPositionedOptionsCodec.decode("{}"))
+        val positioned = PdfPositionedOptions(ranges = listOf(PdfPositionedRange(1, 2, PdfPositionedOverride.KeepImage)))
+        val marked = org.json.JSONObject(PdfPositionedOptionsCodec.encode(positioned)).put("coverRevision", 1).toString()
+        assertEquals(positioned, PdfPositionedOptionsCodec.decode(marked))
+    }
+
     @Test fun generatedBookAndJobFinishCommitTogetherWithStableResultId() = runBlocking {
         val dao = database.bookDao()
         val queued = job("pdf-import")
@@ -112,22 +133,25 @@ class PdfConversionJobPersistenceTest {
 
     @Test fun repositoryValidatesEpubAndImportsOnlyOnceForTheClaimedJob() = runBlocking {
         val dao = database.bookDao()
-        val job = job("pdf-validated-import")
+        val job = job("pdf-validated-import").copy(sourceName = "Original.name.PDF")
         dao.insertPdfConversionJob(job)
         val claimed = requireNotNull(dao.claimNextPdfConversionJob("runner-valid", "FOREGROUND", 2L))
         val output = File(context.cacheDir, "${job.id}-validated.epub")
         val repository = BookRepository(context, dao)
         try {
             createValidEpub(output)
-            val imported = repository.importPdfConversionEpub(output, "Validated", "Author", claimed.id,
+            val imported = repository.importPdfConversionEpub(output, "Author", claimed.id,
                 "runner-valid", job.inputHash, listOf(4, 7)).getOrThrow()
             assertEquals(job.resultBookId, imported.id)
+            assertEquals("Original.name", imported.title)
+            assertEquals("Original.name.epub", imported.fileName)
+            assertNotNull(BookArtwork.load(imported))
             assertEquals(PdfConversionJobState.COMPLETED, dao.pdfConversionJobById(job.id)?.status)
             assertTrue(requireNotNull(dao.pdfConversionJobById(job.id)).warning!!.contains("4, 7"))
             assertEquals(1, dao.allBooks().count { it.id == job.resultBookId })
 
             createValidEpub(output)
-            assertTrue(repository.importPdfConversionEpub(output, "Validated", "Author", claimed.id,
+            assertTrue(repository.importPdfConversionEpub(output, "Author", claimed.id,
                 "runner-valid", job.inputHash, listOf(4, 7)).isFailure)
             assertEquals(1, dao.allBooks().count { it.id == job.resultBookId })
         } finally {
@@ -199,8 +223,11 @@ class PdfConversionJobPersistenceTest {
             }
             add("mimetype", "application/epub+zip")
             add("META-INF/container.xml", "<container><rootfiles><rootfile full-path=\"EPUB/package.opf\"/></rootfiles></container>")
-            add("EPUB/package.opf", "<package><metadata/><manifest/><spine/></package>")
+            add("EPUB/package.opf", "<package><metadata/><manifest><item id=\"cover\" href=\"cover.png\" media-type=\"image/png\" properties=\"cover-image\"/></manifest><spine/></package>")
             add("EPUB/text/chapter.xhtml", "<html><body>Read me</body></html>")
+            zip.putNextEntry(ZipEntry("EPUB/cover.png"))
+            zip.write(android.util.Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", android.util.Base64.DEFAULT))
+            zip.closeEntry()
         }
     }
 }

@@ -35,6 +35,44 @@ class PdfReflowEngineTest {
     @get:Rule val temporaryFolder = TemporaryFolder()
 
     @Test
+    fun firstPageIsCoverInEveryModeAndFilenameTitleWinsOnResume() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 1) { document, pages ->
+            drawLine(document, pages[0], "First page has enough readable text to avoid OCR during conversion.", 700f)
+            document.protect(StandardProtectionPolicy("owner", "", AccessPermission()).apply { encryptionKeyLength = 128 })
+        }
+        val engine = PdfReflowEngine(context)
+        for (mode in listOf("Text", "Images", "Hybrid", "Positioned")) {
+            val output = File(temporaryFolder.root, "cover-$mode.epub")
+            val checkpoints = File(temporaryFolder.root, "cover-$mode-checkpoint")
+            val options = PdfPositionedOptions(ranges = listOf(PdfPositionedRange(1, 1, PdfPositionedOverride.Rebuild)))
+            var extracted = false
+            val paused = engine.convert(input, output, "Filename & title", mode, checkpoints,
+                { if (extracted) PdfConversionStop.Pause else null },
+                { stage, completed, _ -> if (stage == PdfConversionStage.Extracting && completed == 1) extracted = true },
+                positionedOptions = options)
+            assertTrue(paused is PdfConversionResult.Paused)
+            val result = engine.convert(input, output, "Filename & title", mode, checkpoints, { null }, { _, _, _ -> }, positionedOptions = options)
+            assertEquals("Filename & title", (result as PdfConversionResult.Completed).title)
+            ZipFile(output).use { zip ->
+                val opf = zip.getInputStream(zip.getEntry("EPUB/book.opf")).bufferedReader().use { it.readText() }
+                assertTrue(opf.contains("<dc:title>Filename &amp; title</dc:title>"))
+                assertTrue(opf.contains("<dc:creator>Fixture author</dc:creator>"))
+                assertEquals(1, Regex("properties=\"cover-image\"").findAll(opf).count())
+                val coverPath = if (mode == "Text" || mode == "Positioned") "cover.jpg" else "page-1.jpg"
+                assertTrue(opf.contains("href=\"$coverPath\" media-type=\"image/jpeg\" properties=\"cover-image\""))
+                assertTrue(zip.getEntry("EPUB/$coverPath").size > 0)
+                if (mode == "Positioned") {
+                    val body = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+                    assertTrue(body.contains("class=\"pdf-positioned-page\""))
+                    assertTrue(!body.contains("<img "))
+                }
+            }
+        }
+    }
+
+    @Test
     fun positionedModeKeepsColumnsAndFallsBackForCoverAndGraphics() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)
@@ -114,6 +152,40 @@ class PdfReflowEngineTest {
             assertTrue(zip.getEntry("EPUB/page-1.jpg") == null)
             assertTrue(zip.getEntry("EPUB/page-2.jpg") != null)
         }
+    }
+
+    @Test
+    fun forcedRebuildUsesHybridWordsForUnsupportedGlyphs() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val input = createPdf(pageCount = 1) { document, pages ->
+            drawLine(document, pages[0], "Price € five", 700f)
+            PDPageContentStream(document, pages[0], PDPageContentStream.AppendMode.APPEND, true, true).use {
+                it.addRect(20f, 20f, 100f, 100f)
+                it.stroke()
+            }
+            document.protect(StandardProtectionPolicy("owner", "", AccessPermission()).apply { encryptionKeyLength = 128 })
+        }
+        val engine = PdfReflowEngine(context)
+        val hybrid = PDDocument.load(input).use { document ->
+            assertTrue(engine.extractPositionedGlyphs(document, 1).isEmpty())
+            engine.extractHybridWords(document, 1)
+        }
+        val preview = engine.preview(input, 1, override = PdfPositionedOverride.Rebuild)
+        try {
+            assertEquals("Page will be rebuilt from native text", preview.diagnostic)
+            assertEquals(hybrid.map { it.text + " " }, preview.page.lines.map { it.text })
+            assertEquals(hybrid.first().y, preview.page.lines.first().y - preview.page.lines.first().fontSize * 0.8f, 0.001f)
+            val output = File(temporaryFolder.root, "rebuilt.epub")
+            val options = PdfPositionedOptions(ranges = listOf(PdfPositionedRange(1, 1, PdfPositionedOverride.Rebuild)))
+            engine.convert(input, output, "Fixture", "Positioned", File(temporaryFolder.root, "rebuilt-checkpoint"), { null }, { _, _, _ -> }, positionedOptions = options)
+            ZipFile(output).use { zip ->
+                assertTrue(zip.getEntry("EPUB/page-1.jpg") == null)
+                val body = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+                assertTrue(DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(body.byteInputStream()).documentElement.textContent.contains("Price € five"))
+                assertTrue(body.contains("font-size:${hybrid.first().fontSize}px"))
+            }
+        } finally { preview.imageFile.delete() }
     }
 
     @Test

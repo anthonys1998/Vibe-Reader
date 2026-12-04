@@ -7,6 +7,7 @@ import com.paperlight.reader.data.PdfConversionJobEntity
 import com.paperlight.reader.data.PdfConversionJobState
 import com.paperlight.reader.data.PdfEpubConverter
 import com.paperlight.reader.data.PdfEpubMode
+import com.paperlight.reader.data.pdfSourceTitle
 import com.paperlight.reader.data.pdf.PdfConversionResult
 import com.paperlight.reader.data.pdf.PdfConversionStage
 import com.paperlight.reader.data.pdf.PdfConversionStop
@@ -41,7 +42,7 @@ class PdfConversionRunner(private val context: Context, private val repository: 
                 PdfEpubConverter(context).convertResumable(
                     inputSnapshot = snapshot,
                     destination = output,
-                    fallbackTitle = job.sourceName.substringBeforeLast('.', job.sourceName),
+                    fallbackTitle = pdfSourceTitle(job.sourceName),
                     mode = mode,
                     checkpointDirectory = checkpointDirectory,
                     password = PdfPasswordStore(context).read(job.id),
@@ -79,7 +80,6 @@ class PdfConversionRunner(private val context: Context, private val repository: 
                     require(result.inputSha256 == job.inputHash) { "The saved PDF snapshot failed its integrity check." }
                     val imported = repository.importPdfConversionEpub(
                         file = output,
-                        title = result.title,
                         author = result.author,
                         jobId = job.id,
                         token = token,

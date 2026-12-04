@@ -8,7 +8,7 @@ object PdfPositionedOptionsCodec {
     fun encode(options: PdfPositionedOptions): String {
         validate(options)
         if (options == PdfPositionedOptions()) return "{}"
-        return JSONObject().put("version", 1)
+        return JSONObject().put("version", if (options.ranges.any { it.override == PdfPositionedOverride.Rebuild }) 2 else 1)
             .put("ranges", JSONArray().also { a -> options.ranges.forEach { r ->
                 a.put(JSONObject().put("start", r.startPage).put("end", r.endPage).put("override", r.override.name))
             } })
@@ -19,8 +19,8 @@ object PdfPositionedOptionsCodec {
 
     fun decode(json: String): PdfPositionedOptions {
         val root = JSONObject(json)
-        if (root.length() == 0) return PdfPositionedOptions()
-        require(root.getInt("version") == 1) { "Unsupported PDF conversion options." }
+        if (root.length() == 0 || (root.length() == 1 && root.has("coverRevision"))) return PdfPositionedOptions()
+        require(root.getInt("version") in 1..2) { "Unsupported PDF conversion options." }
         val ranges = root.getJSONArray("ranges").let { a -> (0 until a.length()).map { i ->
             val r = a.getJSONObject(i)
             PdfPositionedRange(r.getInt("start"), r.getInt("end"), PdfPositionedOverride.valueOf(r.getString("override")))

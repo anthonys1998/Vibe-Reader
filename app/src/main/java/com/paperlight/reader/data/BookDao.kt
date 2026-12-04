@@ -259,8 +259,8 @@ interface BookDao {
     @Query("SELECT * FROM pdf_conversion_jobs WHERE id = :id LIMIT 1")
     suspend fun pdfConversionJobById(id: String): PdfConversionJobEntity?
 
-    @Query("SELECT * FROM pdf_conversion_jobs WHERE inputHash = :inputHash AND mode = :mode AND optionsJson = :optionsJson AND libraryId = :libraryId AND status != 'CANCELLED' ORDER BY createdAt DESC LIMIT 1")
-    suspend fun matchingPdfConversionJob(inputHash: String, mode: String, optionsJson: String, libraryId: String): PdfConversionJobEntity?
+    @Query("SELECT * FROM pdf_conversion_jobs WHERE inputHash = :inputHash AND sourceName = :sourceName AND mode = :mode AND optionsJson = :optionsJson AND libraryId = :libraryId AND status != 'CANCELLED' ORDER BY createdAt DESC LIMIT 1")
+    suspend fun matchingPdfConversionJob(inputHash: String, sourceName: String, mode: String, optionsJson: String, libraryId: String): PdfConversionJobEntity?
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertPdfConversionJob(job: PdfConversionJobEntity)

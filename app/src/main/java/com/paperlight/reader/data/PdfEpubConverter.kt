@@ -12,6 +12,12 @@ import kotlinx.coroutines.CancellationException
 
 enum class PdfEpubMode { Text, Images, Hybrid, Positioned }
 
+internal fun pdfSourceTitle(sourceName: String): String {
+    val basename = sourceName.substringAfterLast('/').substringAfterLast('\\')
+    return (if (basename.endsWith(".pdf", ignoreCase = true)) basename.dropLast(4) else basename)
+        .ifBlank { "Selected PDF" }
+}
+
 /** Compatibility facade for the original page-image/text converter and the durable job runner. */
 internal class PdfEpubConverter(private val context: Context) {
     private val engine by lazy { PdfReflowEngine(context.applicationContext) }

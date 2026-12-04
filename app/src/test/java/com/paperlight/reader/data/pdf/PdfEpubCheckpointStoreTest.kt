@@ -115,6 +115,31 @@ class PdfEpubCheckpointStoreTest {
         assertFails { store.readPage(1) }
     }
 
+    @Test
+    fun migrationOnlyInvalidatesLegacyRebuildImagesOnce() {
+        val directory = temporaryFolder.newFolder("rebuild-migration")
+        val identity = "1,2,Rebuild;3,3,KeepImage"
+        fun open() = PdfEpubCheckpointStore(directory, "a".repeat(64), "Positioned", 3, identity) { it <= 2 }
+        val old = open()
+        for (number in listOf(1, 3)) {
+            val image = File(directory, "image-$number.tmp").apply { writeText("image $number") }
+            old.commitPage(PdfPageRecord(number, 612f, 792f, emptyList(), false, true), image)
+        }
+        old.commitPage(PdfPageRecord(2, 612f, 792f, listOf(PdfTextLine("text", 1f, 1f, 1f, 1f)), false, false))
+        val manifest = File(directory, "manifest.bin")
+        val bytes = manifest.readBytes().apply { this[7] = 4 }
+        manifest.writeBytes(bytes)
+        old.imageFile(1).delete() // An incomplete obsolete image must not block migration.
+
+        val migrated = open()
+        assertFalse(migrated.hasPage(1))
+        assertTrue(migrated.hasPage(2))
+        assertTrue(migrated.hasPage(3))
+        migrated.commitPage(PdfPageRecord(1, 612f, 792f, emptyList(), false, true), File(directory, "new.tmp").apply { writeText("new") })
+        assertTrue(open().hasPage(1))
+        assertEquals("image 3", open().readPage(3).imageFile?.readText())
+    }
+
     private fun store(directory: File, hash: String = "a".repeat(64)) =
         PdfEpubCheckpointStore(directory, hash, "Text", 2)
 

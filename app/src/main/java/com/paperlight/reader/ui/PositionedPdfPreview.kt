@@ -56,6 +56,7 @@ internal fun PositionedPdfPreviewScreen(
     var editError by remember { mutableStateOf<String?>(null) }
     val pageStateHolder = rememberSaveableStateHolder()
     val effective = ranges.lastOrNull { page in it.startPage..it.endPage }?.override ?: PdfPositionedOverride.Auto
+    LaunchedEffect(page, effective) { if (effective == PdfPositionedOverride.Rebuild) original = false }
     DisposableEffect(Unit) { onDispose { viewModel.clearPositionedPdfPreview() } }
     LaunchedEffect(page, effective, section) {
         if (section != "Preview" && result != null) return@LaunchedEffect
@@ -112,10 +113,12 @@ internal fun PositionedPdfPreviewScreen(
                             totalPages = total,
                             ranges = ranges,
                             selectedPages = selectedPages,
+                            thumbnailKey = password,
                             onSelectionChange = { selectedPages = it },
                             loadThumbnail = { viewModel.loadPositionedPdfThumbnail(source, bookId, it, password) },
                             onApply = { selected, mode ->
                                 ranges = ranges + selectedPageRanges(selected, mode)
+                                if (page in selected && mode == PdfPositionedOverride.Rebuild) original = false
                                 editError = null
                             },
                             onPreviewPage = { page = it; jumpPage = it.toString(); section = "Preview" },
@@ -150,6 +153,9 @@ internal fun PositionedPdfPreviewScreen(
                                 }
                                 if (bitmap != null) Image(bitmap!!, contentDescription = "${if (original) "Original" else "Image fallback"} page $page", modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp))
                                 else Text("Loading page image…", style = MaterialTheme.typography.bodySmall)
+                            } else if (effective == PdfPositionedOverride.Rebuild && preview.page.lines.isEmpty()) {
+                                Text("No text could be rebuilt for this page. Conversion will fail unless you choose Keep image.", color = MaterialTheme.colorScheme.error)
+                                OutlinedButton(onClick = { ranges = ranges + PdfPositionedRange(page, page, PdfPositionedOverride.KeepImage) }) { Text("Keep this page as an image") }
                             } else {
                                 val context = LocalContext.current
                                 val html = remember(preview.page) { "<html><head><meta name=\"viewport\" content=\"width=${preview.page.width.toInt().coerceAtLeast(1)}\"></head><body style=\"margin:0\">" + PdfReflowEngine(context).positionedPageHtml(preview.page) + "</body></html>" }
@@ -185,7 +191,7 @@ internal fun PositionedPdfPreviewScreen(
                         val start = from.toIntOrNull()
                         val end = through.toIntOrNull()
                         if (start == null || end == null || start < 1 || end < start || end > total) editError = "Enter a valid page range from 1 to $total."
-                        else { ranges = ranges + PdfPositionedRange(start, end, rangeMode); editError = null }
+                        else { ranges = ranges + PdfPositionedRange(start, end, rangeMode); if (page in start..end && rangeMode == PdfPositionedOverride.Rebuild) original = false; editError = null }
                     }, enabled = total > 0) { Text("Apply to range") }
                     if (ranges.isNotEmpty()) {
                         ranges.forEachIndexed { index, range ->

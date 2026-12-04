@@ -16,10 +16,13 @@ import com.paperlight.reader.data.pdf.PdfConversionRecoveryWorker
 import com.paperlight.reader.data.pdf.PdfPositionedOptions
 import com.paperlight.reader.data.pdf.PdfPositionedOverride
 import com.paperlight.reader.data.pdf.PdfPositionedPreview
+import com.paperlight.reader.data.pdf.PdfThumbnailSession
 import com.paperlight.reader.data.pdf.PdfReflowEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -478,6 +481,8 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
     private var pdfPreviewSource: String? = null
     private val pdfPreviewImages = mutableSetOf<File>()
     private var pdfPreviewGeneration = 0
+    private var pdfThumbnailSession: PdfThumbnailSession? = null
+    private var pdfThumbnailSessionKey: Triple<String, String, Int>? = null
     private val pdfThumbnails = object : LruCache<Pair<Int, String>, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: Pair<Int, String>, value: Bitmap): Int = value.byteCount
     }
@@ -488,6 +493,9 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
         val dir = synchronized(pdfPreviewGuard) {
             if (generation != pdfPreviewGeneration) throw kotlinx.coroutines.CancellationException("Preview closed")
             if (pdfPreviewSource != key) {
+                pdfThumbnailSession?.close()
+                pdfThumbnailSession = null
+                pdfThumbnailSessionKey = null
                 pdfPreviewDirectory?.deleteRecursively()
                 pdfThumbnails.evictAll()
                 pdfPreviewDirectory = File(context.cacheDir, "pdf-preview-${UUID.randomUUID()}").apply { mkdirs() }
@@ -509,7 +517,14 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
                 if (generation != pdfPreviewGeneration) throw kotlinx.coroutines.CancellationException("Preview closed")
                 pdfThumbnails.get(cacheKey)
             }?.let { return@withLock it }
-            val bitmap = PdfReflowEngine(context.applicationContext).thumbnail(snapshot, pageNumber, password)
+            val sessionKey = Triple(snapshot.absolutePath, password, generation)
+            if (pdfThumbnailSessionKey != sessionKey) {
+                pdfThumbnailSession?.close()
+                pdfThumbnailSession = PdfThumbnailSession(context.applicationContext, snapshot, password)
+                pdfThumbnailSessionKey = sessionKey
+            }
+            val bitmap = requireNotNull(pdfThumbnailSession).render(pageNumber)
+            try { currentCoroutineContext().ensureActive() } catch (failure: Throwable) { bitmap.recycle(); throw failure }
             synchronized(pdfPreviewGuard) {
                 if (generation != pdfPreviewGeneration) {
                     bitmap.recycle()
@@ -550,7 +565,16 @@ class LibraryViewModel(private val repository: BookRepository, private val conte
             pdfPreviewImages.clear()
             directory
         }
-        if (old != null) CoroutineScope(Dispatchers.IO).launch { pdfPreviewMutex.withLock { old.deleteRecursively() } }
+        CoroutineScope(Dispatchers.IO).launch {
+            pdfPreviewMutex.withLock {
+                if (pdfThumbnailSessionKey?.third != synchronized(pdfPreviewGuard) { pdfPreviewGeneration }) {
+                    pdfThumbnailSession?.close()
+                    pdfThumbnailSession = null
+                    pdfThumbnailSessionKey = null
+                }
+                old?.deleteRecursively()
+            }
+        }
     }
 
     override fun onCleared() {

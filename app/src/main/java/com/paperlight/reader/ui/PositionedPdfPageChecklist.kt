@@ -55,12 +55,14 @@ internal fun PositionedPdfPageChecklist(
     selectedPages: Set<Int>,
     onSelectionChange: (Set<Int>) -> Unit,
     loadThumbnail: suspend (Int) -> Bitmap,
+    thumbnailKey: Any?,
     onApply: (Set<Int>, PdfPositionedOverride) -> Unit,
     onPreviewPage: (Int) -> Unit,
 ) {
     var treatmentName by rememberSaveable { mutableStateOf(PdfPositionedOverride.Auto.name) }
     val treatment = PdfPositionedOverride.values().firstOrNull { it.name == treatmentName } ?: PdfPositionedOverride.Auto
     val gridState = rememberLazyGridState()
+    var appliedMessage by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
     val selectedCount = selectedPages.count { it in 1..totalPages }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -78,9 +80,10 @@ internal fun PositionedPdfPageChecklist(
                 FilterChip(selected = treatment == mode, onClick = { treatmentName = mode.name }, label = { Text(label) })
             }
         }
-        Button(enabled = selectedCount > 0, onClick = { onApply(selectedPages.filter { it in 1..totalPages }.toSet(), treatment) }) {
+        Button(enabled = selectedCount > 0, onClick = { onApply(selectedPages.filter { it in 1..totalPages }.toSet(), treatment); appliedMessage = "Applied ${treatment.name} to $selectedCount pages." }) {
             Text("Apply to selected")
         }
+        appliedMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 132.dp),
             modifier = Modifier.fillMaxWidth().weight(1f),
@@ -90,7 +93,7 @@ internal fun PositionedPdfPageChecklist(
         ) {
             items((1..totalPages).toList(), key = { it }) { page ->
                 val mode = ranges.lastOrNull { page in it.startPage..it.endPage }?.override ?: PdfPositionedOverride.Auto
-                PageChecklistTile(page, mode, page in selectedPages, loadThumbnail, { checked ->
+                PageChecklistTile(page, mode, page in selectedPages, loadThumbnail, thumbnailKey, { checked ->
                     onSelectionChange(if (checked) selectedPages + page else selectedPages - page)
                 }, { onPreviewPage(page) })
             }
@@ -104,18 +107,21 @@ private fun PageChecklistTile(
     mode: PdfPositionedOverride,
     selected: Boolean,
     loadThumbnail: suspend (Int) -> Bitmap,
+    thumbnailKey: Any?,
     onSelectedChange: (Boolean) -> Unit,
     onPreview: () -> Unit,
 ) {
-    var failed by androidx.compose.runtime.remember(page) { mutableStateOf(false) }
-    val thumbnail by produceState<ImageBitmap?>(null, page) {
-        failed = false
+    var error by androidx.compose.runtime.remember(page, thumbnailKey) { mutableStateOf<String?>(null) }
+    var retry by androidx.compose.runtime.remember(page, thumbnailKey) { mutableStateOf(0) }
+    val thumbnail by produceState<ImageBitmap?>(null, page, thumbnailKey, retry) {
+        value = null
+        error = null
         try {
             value = loadThumbnail(page).asImageBitmap()
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            failed = true
+        } catch (failure: Exception) {
+            error = failure.message?.takeIf { it.isNotBlank() } ?: "Could not render this page."
         }
     }
     Surface(
@@ -127,7 +133,7 @@ private fun PageChecklistTile(
                 Box(Modifier.fillMaxWidth().aspectRatio(0.72f).background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
                     val image = thumbnail
                     if (image != null) Image(image, contentDescription = null, modifier = Modifier.fillMaxSize())
-                    else if (failed) Text("Preview unavailable", Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall)
+                    else if (error != null) Text("Preview unavailable", Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall)
                     else CircularProgressIndicator(modifier = Modifier.height(24.dp), strokeWidth = 2.dp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -141,6 +147,10 @@ private fun PageChecklistTile(
                         }, style = MaterialTheme.typography.bodySmall)
                     }
                 }
+            }
+            error?.let { message ->
+                Text(message, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { retry++ }, modifier = Modifier.fillMaxWidth()) { Text("Retry thumbnail") }
             }
             OutlinedButton(onClick = onPreview, modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp).semantics { contentDescription = "Preview page $page" }) {
                 Text("Preview page")

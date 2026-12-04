@@ -16,6 +16,7 @@ internal class PdfEpubCheckpointStore(
     private val mode: String,
     private val totalPages: Int,
     private val optionsIdentity: String = "",
+    private val invalidateLegacyImagePage: (Int) -> Boolean = { false },
 ) {
     companion object {
         const val VERSION = 3
@@ -45,7 +46,23 @@ internal class PdfEpubCheckpointStore(
         require(directory.isDirectory) { "The PDF checkpoint path is not a directory." }
         directory.listFiles()?.filter { it.name.endsWith(".tmp") }?.forEach(File::delete)
         val manifest = File(directory, "manifest.bin")
-        if (manifest.exists()) validateManifest(manifest) else writeManifest(manifest)
+        if (manifest.exists()) {
+            val manifestVersion = validateManifest(manifest)
+            if (mode == "Positioned" && optionsIdentity.isNotEmpty() && manifestVersion < 5) {
+                for (number in 1..totalPages) {
+                    if (!invalidateLegacyImagePage(number)) continue
+                    val page = pageFile(number)
+                    if (page.isFile && legacyImageFallback(number)) {
+                        check(page.delete()) { "Could not replace PDF page $number checkpoint." }
+                    }
+                    if (!page.exists()) {
+                        val image = imageFile(number)
+                        check(!image.exists() || image.delete()) { "Could not remove PDF page $number image checkpoint." }
+                    }
+                }
+                writeManifest(manifest)
+            }
+        } else writeManifest(manifest)
         refreshUsedBytes()
     }
 
@@ -185,17 +202,26 @@ internal class PdfEpubCheckpointStore(
         }
     }
 
-    private fun validateManifest(file: File) {
-        DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
+    private fun legacyImageFallback(number: Int): Boolean = DataInputStream(BufferedInputStream(FileInputStream(pageFile(number)))).use { input ->
+        require(input.readInt() == PAGE_MAGIC && input.readInt() in LEGACY_VERSION..VERSION && input.readInt() == number) {
+            "PDF page $number checkpoint has an unsupported format."
+        }
+        input.readFloat(); input.readFloat(); input.readBoolean()
+        input.readBoolean()
+    }
+
+    private fun validateManifest(file: File): Int {
+        return DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
             require(input.readInt() == MANIFEST_MAGIC) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
             val manifestVersion = input.readInt()
-            require(manifestVersion in LEGACY_VERSION..4) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
+            require(manifestVersion in LEGACY_VERSION..5) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
             require(input.readUTF() == sourceSha256 && input.readUTF() == mode && input.readInt() == totalPages) {
                 "PDF checkpoint does not match this input and conversion mode; reset this conversion to continue."
             }
             val savedIdentity = if (manifestVersion >= 4) input.readUTF() else ""
             require(savedIdentity == optionsFingerprint) { "PDF checkpoint options changed; reset this conversion to continue." }
             require(input.read() == -1) { "PDF checkpoint manifest is damaged; reset this conversion to continue." }
+            manifestVersion
         }
     }
 
@@ -205,7 +231,7 @@ internal class PdfEpubCheckpointStore(
             FileOutputStream(temporary).use { stream ->
                 DataOutputStream(BufferedOutputStream(stream)).use { output ->
                     output.writeInt(MANIFEST_MAGIC)
-                    output.writeInt(if (optionsIdentity.isEmpty()) VERSION else 4)
+                    output.writeInt(if (optionsIdentity.isEmpty()) VERSION else 5)
                     output.writeUTF(sourceSha256)
                     output.writeUTF(mode)
                     output.writeInt(totalPages)

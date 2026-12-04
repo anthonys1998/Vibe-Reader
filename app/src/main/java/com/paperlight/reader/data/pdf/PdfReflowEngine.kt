@@ -87,8 +87,10 @@ internal class PdfReflowEngine(private val context: Context) {
                 require(positionedOptions.chapters?.all { it.startPage in 1..totalPages && it.title.isNotBlank() } != false) { "A chapter title or start page is invalid." }
             }
             val identity = if (mode == "Positioned") positionedOptions.ranges.joinToString(";") { "${it.startPage},${it.endPage},${it.override.name}" } else ""
-            val checkpoint = PdfEpubCheckpointStore(checkpointDirectory, inputHash, mode, totalPages, identity)
-            val title = document.documentInformation.title?.trim()?.takeIf(String::isNotEmpty) ?: fallbackTitle
+            val checkpoint = PdfEpubCheckpointStore(checkpointDirectory, inputHash, mode, totalPages, identity) { number ->
+                mode == "Positioned" && positionedOverride(positionedOptions, number) == PdfPositionedOverride.Rebuild
+            }
+            val title = fallbackTitle
             val author = document.documentInformation.author?.trim().orEmpty()
             val language = document.documentCatalog.language?.trim()?.takeIf {
                 it.matches(Regex("[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*"))
@@ -118,6 +120,9 @@ internal class PdfReflowEngine(private val context: Context) {
                             } else null
                             var lines = positioned?.first ?: when (mode) { "Text" -> extractPage(document, number); "Hybrid" -> if (page.rotation % 360 == 0) extractHybridWords(document, number) else emptyList(); else -> emptyList() }
                             var usedOcr = positioned?.second == true
+                            if (mode == "Positioned" && positionedOverride(positionedOptions, number) == PdfPositionedOverride.Rebuild && lines.isEmpty()) {
+                                error("PDF page $number could not be rebuilt: no usable native or OCR text.")
+                            }
                             if ((mode == "Text" && lines.sumOf { it.text.length } < MIN_TEXT_CHARS) || (mode == "Hybrid" && lines.isEmpty())) {
                                 val recognized = try {
                                     val activeRecognizer = recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also { recognizer = it }
@@ -173,8 +178,13 @@ internal class PdfReflowEngine(private val context: Context) {
             requestedStop(shouldStop)?.let { return@withContext stopResult(it, inputHash) }
             onCheckpointProgress(PdfConversionStage.Packaging, 0, totalPages)
             requestedStop(shouldStop)?.let { return@withContext stopResult(it, inputHash) }
-            val completed = packageEpub(
+            val firstPage = checkpoint.readPage(1)
+            val coverImage = if (!firstPage.imageFallback || firstPage.imageFile == null) {
+                PdfBoxRendererHandle(document).use { renderPageToTemp(it, 1, checkpointDirectory) }
+            } else null
+            val completed = try { packageEpub(
                 checkpoint = checkpoint,
+                coverImage = coverImage,
                 totalPages = totalPages,
                 title = title,
                 author = author,
@@ -186,7 +196,7 @@ internal class PdfReflowEngine(private val context: Context) {
                 repeatedEdges = repeatedEdges,
                 output = output,
                 shouldStop = shouldStop,
-            )
+            ) } finally { coverImage?.delete() }
             when (completed) {
                 PdfConversionStop.Pause -> PdfConversionResult.Paused(inputHash)
                 PdfConversionStop.Cancel -> PdfConversionResult.Cancelled(inputHash)
@@ -216,10 +226,16 @@ internal class PdfReflowEngine(private val context: Context) {
         val native = if (page.rotation % 360 == 0 && (choice == PdfPositionedOverride.Rebuild || (number > 1 && positionedPageSafe(page)))) extractPositionedGlyphs(document, number) else emptyList()
         if (native.any { it.text.isNotBlank() }) return native to false
         if (choice != PdfPositionedOverride.Rebuild) return emptyList<PdfTextLine>() to false
+        // Hybrid words and OCR both use top-edge bounds; positioned HTML expects a baseline.
+        fun positionedWords(words: List<PdfTextLine>): List<PdfTextLine> = words
+            .filter { it.text.isNotBlank() && it.x.isFinite() && it.y.isFinite() && it.width.isFinite() && it.fontSize.isFinite() && it.width > 0 && it.fontSize > 0 && it.x < width && it.y < height && it.x + it.width > 0 && it.y + it.fontSize > 0 }
+            .map { it.copy(text = it.text.take(PdfEpubCheckpointStore.MAX_LINE_CHARS - 1) + " ", y = it.y + it.fontSize * 0.8f, ocrBlock = 1) }
+        val words = try { if (page.rotation % 360 == 0) positionedWords(extractHybridWords(document, number)) else emptyList() }
+            catch (_: Exception) { emptyList() }
+        if (words.isNotEmpty()) return words to false
         val recognized = try { ocr() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyList() }
-        // OCR bounds use a top edge; positioned HTML uses a baseline.
-        return recognized.filter { it.text.isNotBlank() && it.x.isFinite() && it.y.isFinite() && it.fontSize > 0 && it.x < width && it.y < height }
-            .map { it.copy(text = it.text.take(PdfEpubCheckpointStore.MAX_LINE_CHARS - 1) + " ", y = it.y + it.fontSize * 0.8f, ocrBlock = 1) } to recognized.isNotEmpty()
+        val ocrWords = positionedWords(recognized)
+        return ocrWords to ocrWords.isNotEmpty()
     }
 
     suspend fun thumbnail(inputSnapshot: File, pageNumber: Int, password: String = ""): Bitmap = withContext(Dispatchers.IO) {
@@ -256,12 +272,12 @@ internal class PdfReflowEngine(private val context: Context) {
                             val image = renderPageToTemp(renderer, pageNumber, context.cacheDir)
                             resultImage = image
                             try {
-                                val record = PdfPageRecord(pageNumber, width, height, lines, usedOcr, lines.isEmpty())
+                                val record = PdfPageRecord(pageNumber, width, height, lines, usedOcr, lines.isEmpty() && override != PdfPositionedOverride.Rebuild)
                                 val diagnostic = when {
                                     lines.isNotEmpty() && usedOcr -> "Page will be rebuilt using OCR"
                                     lines.isNotEmpty() -> "Page will be rebuilt from native text"
                                     override == PdfPositionedOverride.KeepImage -> "Page will be kept as an image as requested"
-                                    override == PdfPositionedOverride.Rebuild -> "No usable native or OCR text; page will be kept as an image"
+                                    override == PdfPositionedOverride.Rebuild -> "No usable native or OCR text; export will fail for page $pageNumber"
                                     pageNumber == 1 -> "Cover is kept as an image automatically"
                                     !positionedPageSafe(page) -> "Graphics, rotation, or unsupported page content; page will be kept as an image"
                                     else -> "No usable native text or supported glyphs; page will be kept as an image"
@@ -564,6 +580,7 @@ internal class PdfReflowEngine(private val context: Context) {
 
     private suspend fun packageEpub(
         checkpoint: PdfEpubCheckpointStore,
+        coverImage: File?,
         totalPages: Int,
         title: String,
         author: String,
@@ -601,6 +618,11 @@ internal class PdfReflowEngine(private val context: Context) {
                             imagePages += pageNumber
                         }
                         requestedStop(shouldStop)?.let { stop = it; return@use }
+                    }
+                    if (coverImage != null) {
+                        zip.putNextEntry(ZipEntry("EPUB/cover.jpg"))
+                        coverImage.inputStream().use { it.copyTo(zip, 32 * 1024) }
+                        zip.closeEntry()
                     }
                     var activeSection: EpubSection? = null
                     var pendingParagraph: StringBuilder? = null
@@ -729,7 +751,8 @@ internal class PdfReflowEngine(private val context: Context) {
                     if (sections.isEmpty()) error("No readable content could be extracted from this PDF.")
                     zip.writeXml("EPUB/nav.xhtml", buildNavigation(sections, outlines, language, outlinesOnly))
                     val chapterItems = sections.joinToString("") { "<item id=\"chapter${it.number}\" href=\"${it.fileName}\" media-type=\"application/xhtml+xml\"/>" }
-                    val imageItems = imagePages.mapIndexed { index, page -> "<item id=\"image${index + 1}\" href=\"page-$page.jpg\" media-type=\"image/jpeg\"/>" }.joinToString("")
+                    val imageItems = imagePages.mapIndexed { index, page -> "<item id=\"image${index + 1}\" href=\"page-$page.jpg\" media-type=\"image/jpeg\"${if (page == 1) " properties=\"cover-image\"" else ""}/>" }.joinToString("") +
+                        if (coverImage != null) "<item id=\"cover-image\" href=\"cover.jpg\" media-type=\"image/jpeg\" properties=\"cover-image\"/>" else ""
                     val items = "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>" + chapterItems + imageItems
                     val spine = sections.joinToString("") { "<itemref idref=\"chapter${it.number}\"/>" }
                     val creator = if (author.isBlank()) "" else "<dc:creator>${xml(author)}</dc:creator>"
@@ -742,7 +765,7 @@ internal class PdfReflowEngine(private val context: Context) {
                 }
             }
             if (stop != PdfConversionStop.Continue) return stop
-            validateEpub(temporary, sections.size, imagePages.size)
+            validateEpub(temporary, sections.size, imagePages.size, coverImage != null)
             if (output.exists() && !output.delete()) error("Could not replace the previous EPUB output.")
             if (!temporary.renameTo(output)) error("Could not finish the EPUB output file.")
             return PdfConversionStop.Continue
@@ -813,7 +836,7 @@ internal class PdfReflowEngine(private val context: Context) {
         if (!temporary.renameTo(target)) error("Could not commit PDF checkpoint diagnostics.")
     }
 
-    private fun validateEpub(file: File, expectedChapters: Int, expectedImages: Int) {
+    private fun validateEpub(file: File, expectedChapters: Int, expectedImages: Int, separateCover: Boolean) {
         ZipFile(file).use { zip ->
             require(zip.getEntry("mimetype") != null && zip.getEntry("META-INF/container.xml") != null &&
                 zip.getEntry("EPUB/book.opf") != null && zip.getEntry("EPUB/nav.xhtml") != null) {
@@ -821,6 +844,9 @@ internal class PdfReflowEngine(private val context: Context) {
             }
             require(zip.entries().asSequence().count { it.name.matches(Regex("EPUB/chapter-[0-9]{4,}\\.xhtml")) } == expectedChapters) {
                 "The generated EPUB has an incomplete chapter list."
+            }
+            require((zip.getEntry(if (separateCover) "EPUB/cover.jpg" else "EPUB/page-1.jpg")?.size ?: 0L) > 0L) {
+                "The generated EPUB is missing its cover image."
             }
             require(zip.entries().asSequence().count { it.name.matches(Regex("EPUB/page-[0-9]+\\.jpg")) } == expectedImages) {
                 "The generated EPUB has an incomplete image list."
