@@ -87,20 +87,20 @@ for(const [k,v] of Object.entries({fontScale:1,scrollMode:false,widthPx:360,heig
  assert.deepEqual(errors,[]);
  // Positioned pages keep visible, selectable text at its original coordinates.
  await page.setViewportSize({width:360,height:720});
- await page.setContent(`<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="paperlight-pre-paginated" content="true"></head><body><div class="pdf-positioned-page" data-width="400" data-height="800" style="position:relative;width:400px;height:800px;background:white"><span class="pdf-positioned-word" style="position:absolute;left:40px;top:160px;font-size:24px;color:black">Hello</span> <span class="pdf-positioned-word" style="position:absolute;left:124px;top:160px;font-size:24px;color:black">world</span></div></body></html>`);
+ await page.setContent(`<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="paperlight-pre-paginated" content="true"></head><body><div class="pdf-positioned-page" data-width="400" data-height="800" style="position:relative;width:400px;height:800px;background:white"><span class="pdf-positioned-word" style="position:absolute;left:40px;top:160px;font-size:24px;color:rgb(35, 68, 102)">Hello</span> <span class="pdf-positioned-word" style="position:absolute;left:124px;top:160px;font-size:24px;color:rgb(35, 68, 102)">world</span></div></body></html>`);
  await page.evaluate(()=>{window.Paperlight={onPage(){},onReaderTap(){},onChapterTurn(){},onSelection(){},onSearchMiss(){throw Error('search missed')}}});
  await page.evaluate(script);await page.waitForTimeout(100);
  async function positionedGeometry(){return page.evaluate(()=>{const p=document.querySelector('.pdf-positioned-page'),w=p.querySelector('span'),r=p.getBoundingClientRect(),b=w.getBoundingClientRect();return {size:[r.width,r.height],relative:[(b.left-r.left)/r.width,(b.top-r.top)/r.height],color:getComputedStyle(w).color,background:getComputedStyle(p).backgroundColor};});}
  const positionedBefore=await positionedGeometry();
  assert.ok(positionedBefore.size[0]<=360&&positionedBefore.size[1]<=720);
  assert.ok(Math.abs(positionedBefore.relative[0]-.1)<.002&&Math.abs(positionedBefore.relative[1]-.2)<.002);
- assert.notEqual(positionedBefore.color,'rgba(0, 0, 0, 0)');
+ assert.equal(positionedBefore.color,'rgb(35, 68, 102)');assert.equal(positionedBefore.background,'rgb(255, 255, 255)');
  assert.equal(await page.evaluate(()=>{const r=document.createRange();r.selectNodeContents(document.querySelector('.pdf-positioned-word'));getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();}),'Hello');
  await page.evaluate(()=>{paperlightFind('Hello world',0);paperlightHighlights([[0,5,'yellow',null,false]]);paperlightTheme('dark');paperlightSetAppearance({size:1.5,lineHeight:2,margins:30,font:'sans-serif',alignment:'center',texture:'linen'});});
  assert.equal(await page.evaluate(()=>CSS.highlights.get('paperlight-search').size),1);
  assert.equal(await page.evaluate(()=>CSS.highlights.get('paperlight-note').size),1);
  const positionedDark=await positionedGeometry();
- assert.equal(positionedDark.color,'rgb(225, 223, 213)');assert.equal(positionedDark.background,'rgb(29, 32, 31)');
+ assert.equal(positionedDark.color,positionedBefore.color);assert.equal(positionedDark.background,positionedBefore.background);
  assert.deepEqual(positionedDark.relative,positionedBefore.relative);
  await page.setViewportSize({width:720,height:360});await page.waitForTimeout(150);
  const positionedAfter=await positionedGeometry();

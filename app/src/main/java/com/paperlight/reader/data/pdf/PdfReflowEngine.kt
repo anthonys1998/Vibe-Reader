@@ -14,6 +14,7 @@ import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.contentstream.operator.color.*
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.rendering.ImageType
@@ -412,13 +413,16 @@ internal class PdfReflowEngine(private val context: Context) {
         }
     }
 
-    private fun positionedFontFamily(name: String?): Int? {
-        val base = name?.substringAfter('+')?.lowercase()?.replace(Regex("[^a-z0-9]"), "") ?: return null
+    private fun positionedFontFamily(font: PDFont?): Int {
+        val name = font?.name
+        val base = name?.substringAfter('+')?.lowercase()?.replace(Regex("[^a-z0-9]"), "") ?: return 0
         return when {
             base.startsWith("courier") || base.startsWith("liberationmono") || base.startsWith("dejavusansmono") -> 2
             base.startsWith("helvetica") || base.startsWith("arial") || base.startsWith("liberationsans") -> 1
             base.startsWith("times") || base.startsWith("georgia") || base.startsWith("liberationserif") -> 0
-            else -> null
+            font?.fontDescriptor?.isFixedPitch == true -> 2
+            font?.fontDescriptor?.isSerif == false -> 1
+            else -> 0
         }
     }
 
@@ -426,7 +430,32 @@ internal class PdfReflowEngine(private val context: Context) {
         val glyphs = mutableListOf<PdfTextLine>()
         var safe = true
         val page = document.getPage(number - 1)
+        val colors = IdentityHashMap<TextPosition, Int>()
         val stripper = object : PDFTextStripper() {
+            init {
+                addOperator(SetStrokingColorSpace())
+                addOperator(SetNonStrokingColorSpace())
+                addOperator(SetStrokingDeviceCMYKColor())
+                addOperator(SetNonStrokingDeviceCMYKColor())
+                addOperator(SetStrokingDeviceRGBColor())
+                addOperator(SetNonStrokingDeviceRGBColor())
+                addOperator(SetStrokingDeviceGrayColor())
+                addOperator(SetNonStrokingDeviceGrayColor())
+                addOperator(SetStrokingColor())
+                addOperator(SetStrokingColorN())
+                addOperator(SetNonStrokingColor())
+                addOperator(SetNonStrokingColorN())
+            }
+            override fun processTextPosition(position: TextPosition) {
+                val color = try {
+                    val state = graphicsState
+                    val mode = state.textState.renderingMode
+                    val paint = if (mode.isStroke && !mode.isFill) state.strokingColor else state.nonStrokingColor
+                    paint.toRGB() and 0xffffff
+                } catch (_: Exception) { 0 }
+                colors[position] = color
+                super.processTextPosition(position)
+            }
             // Separator callbacks preserve the PDFTextStripper reading order for search and selection.
             override fun writeWordSeparator() {
                 val previous = glyphs.lastOrNull() ?: return
@@ -439,9 +468,11 @@ internal class PdfReflowEngine(private val context: Context) {
                 if (mapped.filterNot(Char::isWhitespace) != text.filterNot(Char::isWhitespace)) safe = false
                 for (position in textPositions) {
                     val glyph = position.unicode
-                    val family = positionedFontFamily(position.font?.name)
-                    val size = position.fontSizeInPt
-                    if (glyph.isNullOrEmpty() || glyph.length != 1 || glyph == "\u00ad" || glyph.any { it.code !in 32..126 && it.code !in 0x00a0..0x024f && it.code !in 0x2010..0x2027 } || family == null ||
+                    val family = positionedFontFamily(position.font)
+                    // Y scale includes font size, text matrix, and the page graphics transform.
+                    // fontSizeInPt is truncated and omits the graphics transform.
+                    val size = position.yScale
+                    if (glyph.isNullOrEmpty() || glyph.length != 1 || glyph == "\u00ad" || glyph.any { it.code !in 32..126 && it.code !in 0x00a0..0x024f && it.code !in 0x2010..0x2027 } ||
                         position.dir != 0f || !position.xDirAdj.isFinite() || !position.yDirAdj.isFinite() ||
                         !size.isFinite() || size <= 0f || position.widthDirAdj <= 0f ||
                         position.xDirAdj < 0f || position.yDirAdj - size * 0.8f < 0f ||
@@ -452,11 +483,12 @@ internal class PdfReflowEngine(private val context: Context) {
                     if (glyphs.size >= PdfEpubCheckpointStore.MAX_LINES_PER_PAGE) { safe = false; continue }
                     val fontName = position.font.name.lowercase()
                     val descriptor = position.font.fontDescriptor
-                    val bold = fontName.contains("bold") || (descriptor?.fontWeight ?: 0f) >= 700f
+                    val bold = fontName.contains("bold") || fontName.contains("black") || fontName.contains("heavy") || (descriptor?.fontWeight ?: 0f) >= 700f
                     val italic = fontName.contains("italic") || fontName.contains("oblique") || descriptor?.isItalic == true
-                    // Positioned checkpoints use ocrBlock as a mode-specific family code: serif/sans/mono.
+                    // Positioned checkpoints pack a color-present flag, 24-bit RGB, and family code into ocrBlock.
+                    val appearance = (1 shl 26) or ((colors[position] ?: 0) shl 2) or family
                     glyphs += PdfTextLine(glyph, position.xDirAdj, position.yDirAdj, position.widthDirAdj, size,
-                        styles = if (bold || italic) listOf(PdfTextStyleRange(0, glyph.length, bold, italic)) else emptyList(), ocrBlock = family)
+                        styles = if (bold || italic) listOf(PdfTextStyleRange(0, glyph.length, bold, italic)) else emptyList(), ocrBlock = appearance)
                 }
             }
         }.apply { setSortByPosition(true); startPage = number; endPage = number }
@@ -470,13 +502,18 @@ internal class PdfReflowEngine(private val context: Context) {
         val width = page.width.roundToInt().coerceAtLeast(1)
         val height = page.height.roundToInt().coerceAtLeast(1)
         return buildString {
-            append("<div class=\"pdf-positioned-page\" data-width=\"$width\" data-height=\"$height\" style=\"position:relative;width:${width}px;height:${height}px;overflow:hidden;background:white;color:black;\">")
+            append("<div class=\"pdf-positioned-page\" data-width=\"$width\" data-height=\"$height\" style=\"position:relative;width:${width}px;height:${height}px;overflow:hidden;background:#fff!important;color:#000;color-scheme:light;\">")
             page.lines.forEach { glyph ->
-                val family = when (glyph.ocrBlock) { 1 -> "sans-serif"; 2 -> "monospace"; else -> "serif" }
+                val appearance = glyph.ocrBlock ?: 0
+                val family = when (appearance and 3) { 1 -> "sans-serif"; 2 -> "monospace"; else -> "serif" }
+                val rgb = if (appearance and (1 shl 26) != 0) (appearance shr 2) and 0xffffff else 0
+                // Light source text may have been drawn over artwork that is absent on rebuilt paper.
+                val brightness = 299 * (rgb shr 16 and 255) + 587 * (rgb shr 8 and 255) + 114 * (rgb and 255)
+                val color = "#%06x".format(java.util.Locale.US, if (brightness > 220_000) 0 else rgb)
                 val style = glyph.styles.firstOrNull()
                 val weight = if (style?.bold == true) "bold" else "normal"
                 val italic = if (style?.italic == true) "italic" else "normal"
-                append("<span class=\"pdf-positioned-word\" style=\"position:absolute;left:${glyph.x}px;top:${glyph.y - glyph.fontSize * 0.8f}px;font-family:$family;font-size:${glyph.fontSize}px;font-weight:$weight;font-style:$italic;line-height:1;white-space:pre;\">${xml(glyph.text)}</span>")
+                append("<span class=\"pdf-positioned-word\" style=\"position:absolute;left:${glyph.x}px;top:${glyph.y - glyph.fontSize * 0.8f}px;font-family:$family;font-size:${glyph.fontSize}px;font-weight:$weight;font-style:$italic;color:$color!important;-webkit-text-fill-color:$color;line-height:1;white-space:pre;\">${xml(glyph.text)}</span>")
             }
             append("</div>")
         }

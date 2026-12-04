@@ -90,11 +90,18 @@ fun EpubReaderScreen(
     book: BookEntity,
     libraryBooks: List<BookEntity>,
     onBack: () -> Unit,
-    onProgress: (Float) -> Unit
+    onProgress: (Float) -> Unit,
+    onReaderError: (() -> Unit)? = null,
+    onReaderReady: (() -> Unit)? = null,
+    chapterNavigation: (@Composable RowScope.() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val mainView = LocalView.current
     val latestProgress by rememberUpdatedState(onProgress)
+    val latestReaderError by rememberUpdatedState(onReaderError)
+    val latestReaderReady by rememberUpdatedState(onReaderReady)
+    var readerReady by remember(book.id) { mutableStateOf(false) }
+    var readerReadyPending by remember(book.id) { mutableStateOf(false) }
     val preferences = remember { context.getSharedPreferences("reader", 0) }
     val baseReduceMotion = remember { context.getSharedPreferences("accessibility", 0).getBoolean("reduceMotion", false) }
     var eInkMode by remember { mutableStateOf(preferences.getBoolean("eInkMode", false)) }
@@ -208,7 +215,10 @@ fun EpubReaderScreen(
                 initialChapterFraction = (scaled - chapterIndex).coerceIn(0f, 1f)
             }
             parsed = publication
-        }.onFailure { error = it.message ?: "Could not open this ${book.format} book" }
+        }.onFailure {
+            error = it.message ?: "Could not open this ${book.format} book"
+            latestReaderError?.invoke()
+        }
     }
 
     val publication = parsed
@@ -357,6 +367,7 @@ fun EpubReaderScreen(
         val html = withContext(Dispatchers.IO) { runCatching { chapterHtmlCache.computeIfAbsent(requestedChapter) { chapterHtml(chapter) } } }.getOrElse {
             chapterSnapshot = null
             toolMessage = it.message ?: "Could not load this section."
+            latestReaderError?.invoke()
             return@LaunchedEffect
         }
         loadedChapterIndex = requestedChapter
@@ -434,6 +445,18 @@ fun EpubReaderScreen(
                                         reportedScrollMode = scrolling
                                         atChapterStart = atStart
                                         atChapterEnd = atEnd
+                                        if (!readerReady && !readerReadyPending) {
+                                            readerReadyPending = true
+                                            webView?.postVisualStateCallback(sourceChapter.toLong(), object : WebView.VisualStateCallback() {
+                                                override fun onComplete(requestId: Long) {
+                                                    readerReadyPending = false
+                                                    if (!readerReady && sourceChapter == chapterIndex && reportedChapter == sourceChapter) {
+                                                        readerReady = true
+                                                        latestReaderReady?.invoke()
+                                                    }
+                                                }
+                                            })
+                                        }
                                         if (chapterSnapshot != null && !snapshotReady) {
                                             webView?.postVisualStateCallback(sourceChapter.toLong(), object : WebView.VisualStateCallback() {
                                                 override fun onComplete(requestId: Long) {
@@ -587,6 +610,10 @@ fun EpubReaderScreen(
                 Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().readerEdgeShadow(topBar = false),
                     color = palette.panel, contentColor = foreground) {
                     Column(Modifier.navigationBarsPadding().padding(horizontal = 8.dp)) {
+                        if (chapterNavigation != null) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly, content = chapterNavigation)
+                        }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { viewNext(webView, -1) }, enabled = !(reportedChapter == chapterIndex &&
                                 reportedScrollMode == scrollMode && chapterIndex == 0 && atChapterStart)) {
@@ -622,7 +649,7 @@ fun EpubReaderScreen(
             selection?.takeIf { it.chapter == chapterIndex }?.let { selected ->
                 Surface(
                     modifier = Modifier.align(Alignment.BottomCenter)
-                        .padding(bottom = if (barsVisible) 139.dp else 31.dp),
+                        .padding(bottom = if (barsVisible) (if (chapterNavigation != null) 187.dp else 139.dp) else 31.dp),
                     tonalElevation = 5.dp,
                     shape = MaterialTheme.shapes.medium,
                 ) {
@@ -1093,7 +1120,6 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  document.head.appendChild(darkText);
  function applyPalette(){
    const root=document.documentElement;
-   root.style.setProperty('--positioned-page-background',palettes[mode].bg);
    root.style.setProperty('--note-highlight',eink?'#D6D6D6':'#ffd664');
    root.style.setProperty('--search-highlight',eink?'#BFBFBF':'#8de7f2');
    root.style.setProperty('--green-highlight',eink?'#E5E5E5':'#ace4ae');
@@ -1102,9 +1128,9 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  }
  function applyDarkText(){
    darkText.textContent=mode==='eink'
-     ? ".paperlight-content :is(p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,td,th,figcaption,span,em,strong,a){color:#000!important;background-color:transparent!important;}"
+     ? ".paperlight-content:where(:not(.paperlight-positioned)) :is(p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,td,th,figcaption,span,em,strong,a){color:#000!important;background-color:transparent!important;}"
      : mode==='dark'
-     ? ".paperlight-content :is(p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,td,th,figcaption){color:inherit!important;background-color:transparent!important;} .paperlight-content :is(span,em,strong):not(a *){color:inherit!important;}"
+     ? ".paperlight-content:where(:not(.paperlight-positioned)) :is(p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,td,th,figcaption){color:inherit!important;background-color:transparent!important;} .paperlight-content:where(:not(.paperlight-positioned)) :is(span,em,strong):not(a *){color:inherit!important;}"
      : "";
  }
  applyDarkText();
@@ -1297,7 +1323,6 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      .paperlight-content svg.paperlight-cover-media{width:100%!important;height:${'$'}{contentHeight}px!important;}
      .paperlight-content.paperlight-positioned,.paperlight-content.paperlight-hybrid{display:flex!important;align-items:center!important;justify-content:center!important;height:${'$'}{contentHeight}px!important;columns:auto!important;}
      .paperlight-content .pdf-positioned-page,.paperlight-content .pdf-hybrid-page{margin:auto!important;break-inside:avoid!important;flex:none!important;}
-     .paperlight-content .pdf-positioned-page{background:var(--positioned-page-background)!important;}
      .paperlight-content .pdf-hybrid-page img{width:100%!important;height:100%!important;max-height:none!important;object-fit:fill!important;}
      .paperlight-content .pdf-hybrid-page span{color:transparent!important;background:transparent!important;line-height:1!important;letter-spacing:normal!important;overflow:visible!important;}
      .paperlight-hybrid mark[data-paperlight-note]{color:transparent!important;}
