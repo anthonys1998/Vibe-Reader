@@ -2,6 +2,7 @@ package com.paperlight.reader.ui
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
@@ -25,6 +26,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.paperlight.reader.data.BookEntity
+import com.paperlight.reader.ui.reader.EpubReaderScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.coroutines.resume
 
 private const val WTR_LAB_URL = "https://wtr-lab.com/en/novel-finder"
 
@@ -35,6 +49,18 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
     var canGoBack by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
+    var currentUrl by remember { mutableStateOf<String?>(null) }
+    var suppressedUrl by remember { mutableStateOf<String?>(null) }
+    var reloadedUrl by remember { mutableStateOf<String?>(null) }
+    var readAttempt by remember { mutableIntStateOf(0) }
+    var chapter by remember { mutableStateOf<WtrChapter?>(null) }
+    var book by remember { mutableStateOf<BookEntity?>(null) }
+    val sessionId = remember { "wtr-" + UUID.randomUUID().toString() }
+    val epubFile = remember { File(context.cacheDir, "$sessionId.epub") }
+    fun clearChapterCaches() {
+        File(context.filesDir, "epub").listFiles()?.filter { it.name.startsWith("$sessionId-") }
+            ?.forEach { it.deleteRecursively() }
+    }
     val webView = remember(context) {
         WebView(context).apply {
             settings.javaScriptEnabled = true
@@ -57,15 +83,19 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                     loading = true
                     failed = false
                     canGoBack = view.canGoBack()
+                    if (url != suppressedUrl) suppressedUrl = null
+                    currentUrl = url
                 }
 
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                     canGoBack = view.canGoBack()
+                    currentUrl = url
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     loading = false
                     canGoBack = view.canGoBack()
+                    currentUrl = url
                 }
 
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -83,15 +113,75 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
             CookieManager.getInstance().flush()
             webView.stopLoading()
             webView.destroy()
+            epubFile.delete()
+            clearChapterCaches()
         }
     }
-    val goBack = { if (webView.canGoBack()) webView.goBack() else onClose() }
+    LaunchedEffect(currentUrl, loading, failed, suppressedUrl, readAttempt) {
+        val url = currentUrl ?: return@LaunchedEffect
+        if (loading || failed || url == suppressedUrl || !isWtrChapterUrl(url)) return@LaunchedEffect
+        // The site's reader fetches content after page load; never use another chapter's stale DOM.
+        repeat(30) {
+            val raw = webView.javascriptResult(WTR_EXTRACT_SCRIPT)
+            val data = runCatching { JSONObject(raw) }.getOrNull()
+            if (data?.optString("url") == url && data.optBoolean("ready")) {
+                val lines = data.optJSONArray("lines") ?: return@LaunchedEffect
+                val paragraphs = (0 until lines.length()).map { lines.optString(it) }.filter { it.isNotBlank() }
+                if (paragraphs.isEmpty() || paragraphs.sumOf { it.length } > 1_000_000) return@LaunchedEffect
+                val found = WtrChapter(url, data.optString("title").take(300), data.optInt("order"), data.optInt("count"))
+                val built = withContext(Dispatchers.IO) { runCatching { clearChapterCaches(); writeWtrEpub(epubFile, found.title, paragraphs) }.isSuccess }
+                if (built && currentUrl == url) {
+                    chapter = found
+                    book = BookEntity("$sessionId-${Uri.parse(url).pathSegments[2]}-${found.order}", found.title, fileName = epubFile.name, localPath = epubFile.absolutePath,
+                        format = "EPUB", importedAt = System.currentTimeMillis())
+                }
+                return@LaunchedEffect
+            }
+            if (data?.optBoolean("stale") == true) {
+                if (reloadedUrl != url) {
+                    reloadedUrl = url
+                    loading = true
+                    webView.loadUrl(url)
+                }
+                return@LaunchedEffect
+            }
+            if (data?.optBoolean("blocked") == true) return@LaunchedEffect
+            delay(500)
+        }
+    }
+    val returnToWebsite = {
+        suppressedUrl = currentUrl
+        book = null
+        chapter = null
+    }
+    val goBack = { if (book != null) returnToWebsite() else if (webView.canGoBack()) webView.goBack() else onClose() }
     val retry = {
         failed = false
         loading = true
         webView.reload()
     }
     BackHandler(onBack = goBack)
+    if (book != null && chapter != null) {
+        val activeBook = book!!
+        val activeChapter = chapter!!
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton(onClick = {
+                    book = null; chapter = null; loading = true; suppressedUrl = null
+                    currentUrl = adjacentWtrUrl(activeChapter.url, activeChapter.order - 1)
+                    webView.loadUrl(currentUrl!!)
+                }, enabled = activeChapter.order > 1) { Text("Previous chapter") }
+                TextButton(onClick = returnToWebsite) { Text("Website") }
+                TextButton(onClick = {
+                    book = null; chapter = null; loading = true; suppressedUrl = null
+                    currentUrl = adjacentWtrUrl(activeChapter.url, activeChapter.order + 1)
+                    webView.loadUrl(currentUrl!!)
+                }, enabled = activeChapter.order < activeChapter.count) { Text("Next chapter") }
+            }
+            key(activeChapter.url) { EpubReaderScreen(activeBook, emptyList(), onBack = returnToWebsite, onProgress = {}) }
+        }
+        return
+    }
     Scaffold(topBar = {
         TopAppBar(
             title = { Text("WTR-LAB") },
@@ -101,6 +191,9 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                 }
             },
             actions = {
+                if (currentUrl != null && isWtrChapterUrl(currentUrl!!)) {
+                    TextButton(onClick = { suppressedUrl = null; reloadedUrl = null; readAttempt++; loading = true; webView.reload() }) { Text("Read") }
+                }
                 IconButton(onClick = retry) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Reload")
                 }
@@ -141,5 +234,67 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+private data class WtrChapter(val url: String, val title: String, val order: Int, val count: Int)
+
+private fun isWtrChapterUrl(url: String): Boolean {
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    return uri.scheme == "https" && uri.host.equals("wtr-lab.com", true) &&
+        uri.path.orEmpty().matches(Regex("/[a-z]{2}/novel/[0-9]+/[^/]+/chapter-[1-9][0-9]*"))
+}
+
+private fun adjacentWtrUrl(url: String, number: Int): String =
+    Uri.parse(url).buildUpon().path(Uri.parse(url).path!!.replace(Regex("chapter-[0-9]+$"), "chapter-$number"))
+        .clearQuery().fragment(null).build().toString()
+
+private suspend fun WebView.javascriptResult(script: String): String = suspendCancellableCoroutine { continuation ->
+    evaluateJavascript(script) { result ->
+        if (continuation.isActive) continuation.resume(runCatching { org.json.JSONArray("[$result]").getString(0) }.getOrDefault(""))
+    }
+}
+
+// The website supplies both identity and lock state; never infer access from an empty body.
+private val WTR_EXTRACT_SCRIPT = """
+    (() => {
+      const result = {url: location.href};
+      try {
+        const page = JSON.parse(document.querySelector('#__NEXT_DATA__').textContent).props.pageProps;
+        const chapter = page.serie.chapter, series = page.serie.serie_data;
+        const match = location.pathname.match(/\/novel\/([0-9]+)\/[^/]+\/chapter-([1-9][0-9]*)$/);
+        if (!match || !chapter || Number(match[1]) !== chapter.raw_id || Number(match[2]) !== chapter.order)
+          return JSON.stringify({...result, stale: true});
+        if (chapter.locked || !chapter.released || document.querySelector('.chapter-gate'))
+          return JSON.stringify({...result, blocked: true});
+        const body = [...document.querySelectorAll('.chapter-body[data-chapter-id]')]
+          .find(e => e.dataset.chapterId === String(chapter.id) && e.getClientRects().length);
+        if (!body) return JSON.stringify(result);
+        const lines = [...body.querySelectorAll('.wtr-line')].slice(0, 10000).map(e => e.innerText.trim()).filter(Boolean);
+        if (lines.reduce((sum, line) => sum + line.length, 0) > 1000000) return JSON.stringify({...result, blocked: true});
+        return JSON.stringify({...result, ready: lines.length > 0, lines,
+          title: chapter.title || chapter.name || ('Chapter ' + chapter.order),
+          order: chapter.order, count: series.chapter_count});
+      } catch (_) { return JSON.stringify(result); }
+    })()
+""".trimIndent()
+
+private fun writeWtrEpub(file: File, title: String, paragraphs: List<String>) {
+    fun xml(text: String) = text.filter { it == '\n' || it == '\r' || it == '\t' || it >= ' ' }
+        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+    val safeTitle = xml(title.ifBlank { "Chapter" })
+    val content = paragraphs.joinToString("") { "<p>${xml(it)}</p>" }
+    ZipOutputStream(file.outputStream().buffered()).use { zip ->
+        fun entry(name: String, value: String, stored: Boolean = false) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            val item = ZipEntry(name)
+            if (stored) { item.method = ZipEntry.STORED; item.size = bytes.size.toLong(); item.crc = CRC32().apply { update(bytes) }.value }
+            zip.putNextEntry(item); zip.write(bytes); zip.closeEntry()
+        }
+        entry("mimetype", "application/epub+zip", true)
+        entry("META-INF/container.xml", """<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="EPUB/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
+        entry("EPUB/book.opf", """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:${UUID.randomUUID()}</dc:identifier><dc:title>$safeTitle</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2020-01-01T00:00:00Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>""")
+        entry("EPUB/nav.xhtml", """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol><li><a href="chapter.xhtml">$safeTitle</a></li></ol></nav></body></html>""")
+        entry("EPUB/chapter.xhtml", """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>$safeTitle</title></head><body><h1>$safeTitle</h1>$content</body></html>""")
     }
 }
