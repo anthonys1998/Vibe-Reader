@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -51,16 +52,12 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var currentUrl by remember { mutableStateOf<String?>(null) }
-    var suppressedUrl by remember { mutableStateOf<String?>(null) }
-    var reloadedUrl by remember { mutableStateOf<String?>(null) }
-    var readAttempt by remember { mutableIntStateOf(0) }
     var chapter by remember { mutableStateOf<WtrChapter?>(null) }
     var book by remember { mutableStateOf<BookEntity?>(null) }
     val sessionId = remember { "wtr-" + UUID.randomUUID().toString() }
     var requestId by remember { mutableIntStateOf(0) }
     var pendingUrl by remember { mutableStateOf<String?>(null) }
     var navigationError by remember { mutableStateOf<String?>(null) }
-    var waitingForReader by remember { mutableStateOf(false) }
     fun clearChapterCaches() {
         File(context.filesDir, "epub").listFiles()?.filter { it.name.startsWith("$sessionId-") }
             ?.forEach { it.deleteRecursively() }
@@ -87,19 +84,34 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                     loading = true
                     failed = false
                     canGoBack = view.canGoBack()
-                    if (url != suppressedUrl) suppressedUrl = null
+                    if (book == null && pendingUrl != null && url != null && url != pendingUrl) {
+                        requestId++
+                        pendingUrl = null
+                        navigationError = null
+                    }
                     currentUrl = url
                 }
 
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                     canGoBack = view.canGoBack()
+                    if (book == null && pendingUrl != null && url != null && url != pendingUrl) {
+                        requestId++
+                        pendingUrl = null
+                        navigationError = null
+                    }
                     currentUrl = url
                 }
 
+                override fun onPageCommitVisible(view: WebView, url: String?) {
+                    if (url == view.url) loading = false
+                }
+
                 override fun onPageFinished(view: WebView, url: String?) {
-                    loading = false
-                    canGoBack = view.canGoBack()
-                    currentUrl = url
+                    if (url == view.url) {
+                        loading = false
+                        canGoBack = view.canGoBack()
+                        currentUrl = url
+                    }
                 }
 
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -121,72 +133,70 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
             clearChapterCaches()
         }
     }
-    LaunchedEffect(currentUrl, loading, failed, suppressedUrl, readAttempt, requestId) {
-        val url = currentUrl ?: return@LaunchedEffect
-        val attempt = requestId
-        if (navigationError != null && pendingUrl != null) return@LaunchedEffect
-        if (failed && pendingUrl != null) {
-            navigationError = "Could not load this chapter. Check your connection and try again."
-            return@LaunchedEffect
+    // A page can remain busy indefinitely when a subresource stalls.
+    LaunchedEffect(currentUrl, loading) {
+        if (loading) {
+            delay(15000)
+            loading = false
         }
-        if (loading || failed || url == suppressedUrl || !isWtrChapterUrl(url)) return@LaunchedEffect
-        if (pendingUrl != null && pendingUrl != url) return@LaunchedEffect
-        // The site's reader fetches content after page load; never use another chapter's stale DOM.
+    }
+    // Only explicit Read and chapter navigation requests may start extraction.
+    LaunchedEffect(requestId) {
+        val url = pendingUrl ?: return@LaunchedEffect
+        val attempt = requestId
         repeat(30) {
-            val raw = webView.javascriptResult(WTR_EXTRACT_SCRIPT)
-            val data = runCatching { JSONObject(raw) }.getOrNull()
-            if (data?.optString("url") == url && data.optBoolean("ready")) {
-                val lines = data.optJSONArray("lines") ?: return@LaunchedEffect
-                val paragraphs = (0 until lines.length()).map { lines.optString(it) }.filter { it.isNotBlank() }
-                if (paragraphs.isEmpty() || paragraphs.sumOf { it.length } > 1_000_000) {
-                    if (pendingUrl == url) navigationError = "This chapter could not be prepared for reading."
+            if (requestId != attempt || navigationError != null) return@LaunchedEffect
+            if (failed) {
+                navigationError = "Could not load this chapter. Check your connection and try again."
+                return@LaunchedEffect
+            }
+            if (currentUrl == url && webView.url == url) {
+                val raw = withTimeoutOrNull(1500) { webView.javascriptResult(WTR_EXTRACT_SCRIPT) }
+                val data = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                if (data?.optString("url") == url && data.optBoolean("blocked")) {
+                    navigationError = "This chapter is locked or unavailable on the website."
                     return@LaunchedEffect
                 }
-                val found = WtrChapter(url, data.optString("title").take(300), data.optInt("order"), data.optInt("count"))
-                val epubFile = File(context.cacheDir, "$sessionId-${UUID.randomUUID()}.epub")
-                val built = withContext(Dispatchers.IO) { runCatching { writeWtrEpub(epubFile, found.title, paragraphs) }.isSuccess }
-                if (built && requestId == attempt && navigationError == null && currentUrl == url && (pendingUrl == null || pendingUrl == url) && suppressedUrl != url) {
-                    chapter = found
-                    waitingForReader = pendingUrl == url
-                    book = BookEntity("$sessionId-${Uri.parse(url).pathSegments[2]}-${found.order}-${UUID.randomUUID()}", found.title, fileName = epubFile.name, localPath = epubFile.absolutePath,
-                        format = "EPUB", importedAt = System.currentTimeMillis())
-                } else if (pendingUrl == url && !built) {
-                    navigationError = "This chapter could not be prepared for reading."
+                if (data?.optString("url") == url && data.optBoolean("ready")) {
+                    val lines = data.optJSONArray("lines") ?: return@LaunchedEffect
+                    val paragraphs = (0 until lines.length()).map { lines.optString(it) }.filter { it.isNotBlank() }
+                    if (paragraphs.isEmpty() || paragraphs.sumOf { it.length } > 1_000_000) {
+                        navigationError = "This chapter could not be prepared for reading."
+                        return@LaunchedEffect
+                    }
+                    val found = WtrChapter(url, data.optString("title").take(300), data.optInt("order"), data.optInt("count"))
+                    val epubFile = File(context.cacheDir, "$sessionId-${UUID.randomUUID()}.epub")
+                    val built = withContext(Dispatchers.IO) { runCatching { writeWtrEpub(epubFile, found.title, paragraphs) }.isSuccess }
+                    if (built && requestId == attempt && navigationError == null && pendingUrl == url && currentUrl == url && webView.url == url) {
+                        chapter = found
+                        book = BookEntity("$sessionId-${Uri.parse(url).pathSegments[2]}-${found.order}-${UUID.randomUUID()}", found.title, fileName = epubFile.name, localPath = epubFile.absolutePath,
+                            format = "EPUB", importedAt = System.currentTimeMillis())
+                        pendingUrl = null
+                    } else {
+                        epubFile.delete()
+                        if (requestId == attempt) navigationError = "This chapter could not be prepared for reading."
+                    }
+                    return@LaunchedEffect
                 }
-                return@LaunchedEffect
-            }
-            if (data?.optBoolean("stale") == true) {
-                if (reloadedUrl != url) {
-                    reloadedUrl = url
-                    loading = true
-                    webView.loadUrl(url)
-                }
-                return@LaunchedEffect
-            }
-            if (data?.optBoolean("blocked") == true) {
-                if (pendingUrl == url) navigationError = "This chapter is locked or unavailable on the website."
-                return@LaunchedEffect
             }
             delay(500)
         }
-        if (pendingUrl == url) navigationError = "This chapter took too long to load."
+        if (requestId == attempt && navigationError == null) navigationError = "This chapter took too long to load."
     }
-    LaunchedEffect(pendingUrl, waitingForReader, requestId) {
+    LaunchedEffect(pendingUrl, requestId) {
         val target = pendingUrl
         val attempt = requestId
         if (target != null) {
             delay(30000)
             if (pendingUrl == target && requestId == attempt && navigationError == null) {
-                navigationError = if (waitingForReader) "The reader took too long to open this chapter." else "This chapter took too long to load."
+                navigationError = "This chapter took too long to load."
             }
         }
     }
     val returnToWebsite = {
         requestId++
-        suppressedUrl = currentUrl
         pendingUrl = null
         navigationError = null
-        waitingForReader = false
         book = null
         chapter = null
     }
@@ -194,15 +204,15 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
         requestId++
         pendingUrl = url
         navigationError = null
-        waitingForReader = false
-        suppressedUrl = null
-        reloadedUrl = null
         loading = true
         failed = false
-        currentUrl = url
         webView.loadUrl(url)
     }
-    val goBack = { if (book != null) returnToWebsite() else if (webView.canGoBack()) webView.goBack() else onClose() }
+    val goBack = {
+        if (book != null) returnToWebsite()
+        else if (pendingUrl != null) { requestId++; pendingUrl = null; navigationError = null }
+        else if (webView.canGoBack()) webView.goBack() else onClose()
+    }
     val retry = {
         failed = false
         loading = true
@@ -230,16 +240,10 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                     key(activeBook.id) {
                         EpubReaderScreen(
                             activeBook, emptyList(), onBack = returnToWebsite, onProgress = {},
-                            onReaderError = {
-                                if (pendingUrl == activeChapter.url) navigationError = "Could not open this chapter in the reader."
-                            },
                             onReaderReady = {
-                                if (pendingUrl == activeChapter.url && waitingForReader && navigationError == null) {
-                                    context.cacheDir.listFiles()?.filter { it.name.startsWith("$sessionId-") && it.extension == "epub" && it.name != activeBook.fileName }?.forEach { it.delete() }
-                                    File(context.filesDir, "epub").listFiles()?.filter { it.name.startsWith("$sessionId-") && it.name != activeBook.id }?.forEach { it.deleteRecursively() }
-                                    pendingUrl = null
-                                    waitingForReader = false
-                                    navigationError = null
+                                if (book?.id == activeBook.id) {
+                                context.cacheDir.listFiles()?.filter { it.name.startsWith("$sessionId-") && it.extension == "epub" && it.name != activeBook.fileName }?.forEach { it.delete() }
+                                File(context.filesDir, "epub").listFiles()?.filter { it.name.startsWith("$sessionId-") && it.name != activeBook.id }?.forEach { it.deleteRecursively() }
                                 }
                             },
                             chapterNavigation = {
@@ -259,7 +263,7 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                                 if (navigationError == null) {
                                     CircularProgressIndicator()
                                     Spacer(Modifier.height(16.dp))
-                                    Text("Loading chapter…", style = MaterialTheme.typography.bodyMedium)
+                                    Text("Loading chapter...", style = MaterialTheme.typography.bodyMedium)
                                 } else {
                                     Text(navigationError!!, style = MaterialTheme.typography.bodyMedium)
                                     Spacer(Modifier.height(16.dp))
@@ -268,9 +272,7 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                                             TextButton(onClick = {
                                                 requestId++
                                                 webView.stopLoading()
-                                                suppressedUrl = currentUrl
                                                 pendingUrl = null
-                                                waitingForReader = false
                                                 navigationError = null
                                             }) { Text("Back to chapter") }
                                         }
@@ -294,7 +296,7 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                     },
                     actions = {
                         if (currentUrl != null && isWtrChapterUrl(currentUrl!!)) {
-                            TextButton(onClick = { suppressedUrl = null; reloadedUrl = null; readAttempt++; loading = true; webView.reload() }) { Text("Read") }
+                            TextButton(onClick = { currentUrl?.let { url -> requestId++; pendingUrl = url; navigationError = null } }, enabled = pendingUrl == null && !failed) { Text("Read") }
                         }
                         IconButton(onClick = retry) { Icon(Icons.Rounded.Refresh, contentDescription = "Reload") }
                         IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Close WTR-LAB") }
@@ -302,7 +304,16 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                 )
             }) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (loading || (pendingUrl != null && navigationError == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (pendingUrl != null) {
+                        Surface(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(navigationError ?: "Preparing chapter...", Modifier.weight(1f))
+                                TextButton(onClick = { requestId++; pendingUrl = null; navigationError = null }) { Text("Cancel") }
+                                if (navigationError != null) TextButton(onClick = { requestId++; navigationError = null }) { Text("Retry") }
+                            }
+                        }
+                    }
                     if (failed) {
                         Surface(Modifier.fillMaxSize().semantics { liveRegion = LiveRegionMode.Polite }) {
                             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
