@@ -16,7 +16,7 @@ internal class PdfEpubCheckpointStore(
     private val mode: String,
     private val totalPages: Int,
     private val optionsIdentity: String = "",
-    private val invalidateLegacyImagePage: (Int) -> Boolean = { false },
+    private val invalidateLegacyImagePage: (Int, Int) -> Boolean = { _, _ -> false },
 ) {
     companion object {
         const val VERSION = 3
@@ -48,9 +48,9 @@ internal class PdfEpubCheckpointStore(
         val manifest = File(directory, "manifest.bin")
         if (manifest.exists()) {
             val manifestVersion = validateManifest(manifest)
-            if (mode == "Positioned" && optionsIdentity.isNotEmpty() && manifestVersion < 5) {
+            if (mode == "Positioned" && manifestVersion < 6) {
                 for (number in 1..totalPages) {
-                    if (!invalidateLegacyImagePage(number)) continue
+                    if (!invalidateLegacyImagePage(number, manifestVersion)) continue
                     val page = pageFile(number)
                     if (page.isFile && legacyImageFallback(number)) {
                         check(page.delete()) { "Could not replace PDF page $number checkpoint." }
@@ -214,7 +214,7 @@ internal class PdfEpubCheckpointStore(
         return DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
             require(input.readInt() == MANIFEST_MAGIC) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
             val manifestVersion = input.readInt()
-            require(manifestVersion in LEGACY_VERSION..5) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
+            require(manifestVersion in LEGACY_VERSION..6) { "PDF checkpoint format is unsupported; reset this conversion to continue." }
             require(input.readUTF() == sourceSha256 && input.readUTF() == mode && input.readInt() == totalPages) {
                 "PDF checkpoint does not match this input and conversion mode; reset this conversion to continue."
             }
@@ -231,11 +231,11 @@ internal class PdfEpubCheckpointStore(
             FileOutputStream(temporary).use { stream ->
                 DataOutputStream(BufferedOutputStream(stream)).use { output ->
                     output.writeInt(MANIFEST_MAGIC)
-                    output.writeInt(if (optionsIdentity.isEmpty()) VERSION else 5)
+                    output.writeInt(if (mode == "Positioned") 6 else if (optionsIdentity.isEmpty()) VERSION else 5)
                     output.writeUTF(sourceSha256)
                     output.writeUTF(mode)
                     output.writeInt(totalPages)
-                    if (optionsIdentity.isNotEmpty()) output.writeUTF(optionsFingerprint)
+                    if (mode == "Positioned" || optionsIdentity.isNotEmpty()) output.writeUTF(optionsFingerprint)
                     output.flush()
                     stream.fd.sync()
                 }

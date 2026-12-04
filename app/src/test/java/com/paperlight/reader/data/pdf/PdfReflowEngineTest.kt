@@ -94,7 +94,7 @@ class PdfReflowEngineTest {
         val engine = PdfReflowEngine(context)
         val output = File(temporaryFolder.root, "positioned.epub")
         val result = engine.convert(input, output, "fixture", "Positioned", File(temporaryFolder.root, "positioned-checkpoint"), { null }, { _, _, _ -> })
-        assertEquals(listOf(1, 3), (result as PdfConversionResult.Completed).fallbackPageNumbers)
+        assertEquals(emptyList<Int>(), (result as PdfConversionResult.Completed).fallbackPageNumbers)
         ZipFile(output).use { zip ->
             fun content(path: String) = zip.getInputStream(zip.getEntry(path)).bufferedReader().use { it.readText() }
             assertTrue(content("EPUB/book.opf").contains("rendition:layout\">pre-paginated"))
@@ -107,9 +107,11 @@ class PdfReflowEngineTest {
             assertTrue(visibleText.contains("Right column"))
             assertTrue(visibleText.contains("Café — “hello”"))
             assertTrue(!body.contains("page-2.jpg"))
-            assertTrue(zip.getEntry("EPUB/page-1.jpg") != null)
+            assertTrue(zip.getEntry("EPUB/cover.jpg") != null)
+            assertTrue(content("EPUB/book.opf").contains("properties=\"cover-image\""))
+            assertTrue(zip.getEntry("EPUB/page-1.jpg") == null)
             assertTrue(zip.getEntry("EPUB/page-2.jpg") == null)
-            assertTrue(zip.getEntry("EPUB/page-3.jpg") != null)
+            assertTrue(zip.getEntry("EPUB/page-3.jpg") == null)
         }
         val imageOutput = File(temporaryFolder.root, "images.epub")
         engine.convert(input, imageOutput, "fixture", "Images", File(temporaryFolder.root, "images-checkpoint"), { null }, { _, _, _ -> })
@@ -155,7 +157,7 @@ class PdfReflowEngineTest {
     }
 
     @Test
-    fun forcedRebuildUsesHybridWordsForUnsupportedGlyphs() = runBlocking {
+    fun autoUsesHybridWordsForUnsupportedGlyphs() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)
         val input = createPdf(pageCount = 1) { document, pages ->
@@ -171,16 +173,16 @@ class PdfReflowEngineTest {
             assertTrue(engine.extractPositionedGlyphs(document, 1).isEmpty())
             engine.extractHybridWords(document, 1)
         }
-        val preview = engine.preview(input, 1, override = PdfPositionedOverride.Rebuild)
+        val preview = engine.preview(input, 1, override = PdfPositionedOverride.Auto)
         try {
             assertEquals("Page will be rebuilt from native text", preview.diagnostic)
             assertEquals(hybrid.map { it.text + " " }, preview.page.lines.map { it.text })
             assertEquals(hybrid.first().y, preview.page.lines.first().y - preview.page.lines.first().fontSize * 0.8f, 0.001f)
             val output = File(temporaryFolder.root, "rebuilt.epub")
-            val options = PdfPositionedOptions(ranges = listOf(PdfPositionedRange(1, 1, PdfPositionedOverride.Rebuild)))
-            engine.convert(input, output, "Fixture", "Positioned", File(temporaryFolder.root, "rebuilt-checkpoint"), { null }, { _, _, _ -> }, positionedOptions = options)
+            engine.convert(input, output, "Fixture", "Positioned", File(temporaryFolder.root, "rebuilt-checkpoint"), { null }, { _, _, _ -> })
             ZipFile(output).use { zip ->
                 assertTrue(zip.getEntry("EPUB/page-1.jpg") == null)
+                assertTrue(zip.getEntry("EPUB/cover.jpg") != null)
                 val body = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
                 assertTrue(DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(body.byteInputStream()).documentElement.textContent.contains("Price € five"))
                 assertTrue(body.contains("font-size:${hybrid.first().fontSize}px"))
@@ -207,7 +209,7 @@ class PdfReflowEngineTest {
     }
 
     @Test
-    fun positionedRejectsInvisibleTextAndBlankPages() {
+    fun positionedRejectsBlankPages() {
         val context = RuntimeEnvironment.getApplication() as Context
         PDFBoxResourceLoader.init(context)
         val input = createPdf(pageCount = 2) { document, pages ->
@@ -222,7 +224,6 @@ class PdfReflowEngineTest {
         }
         PDDocument.load(input).use { document ->
             val engine = PdfReflowEngine(context)
-            assertTrue(!engine.positionedPageSafe(document.getPage(0)))
             assertTrue(engine.extractPositionedGlyphs(document, 2).isEmpty())
         }
     }

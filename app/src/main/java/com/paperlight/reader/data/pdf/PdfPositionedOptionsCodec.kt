@@ -19,7 +19,7 @@ object PdfPositionedOptionsCodec {
 
     fun decode(json: String): PdfPositionedOptions {
         val root = JSONObject(json)
-        if (root.length() == 0 || (root.length() == 1 && root.has("coverRevision"))) return PdfPositionedOptions()
+        if (root.length() == 0 || (root.has("coverRevision") && !root.has("version"))) return PdfPositionedOptions()
         require(root.getInt("version") in 1..2) { "Unsupported PDF conversion options." }
         val ranges = root.getJSONArray("ranges").let { a -> (0 until a.length()).map { i ->
             val r = a.getJSONObject(i)

@@ -63,7 +63,7 @@ internal fun PositionedPdfPreviewScreen(
         loading = true
         error = null
         try {
-            val next = viewModel.previewPositionedPdf(source, bookId, page, password, effective)
+            val next = viewModel.previewPositionedPdf(source, bookId, page, password, if (section == "Preview") effective else PdfPositionedOverride.KeepImage)
             result = next
             if (!seeded) {
                 chapters = next.outlines.map { ChapterDraft(it.title, it.startPage.toString()) }
@@ -180,6 +180,7 @@ internal fun PositionedPdfPreviewScreen(
                         OutlinedTextField(through, { through = it }, Modifier.weight(1f), label = { Text("Through page") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                     }
                     Column {
+                        Text("Auto rebuilds each page using native text or OCR, keeping the image if rebuilding fails. Rebuild reports an error if no text is found.", style = MaterialTheme.typography.bodySmall)
                         listOf(PdfPositionedOverride.Auto to "Auto", PdfPositionedOverride.Rebuild to "Rebuild", PdfPositionedOverride.KeepImage to "Keep image").forEach { (mode, label) ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(selected = rangeMode == mode, onClick = { rangeMode = mode })

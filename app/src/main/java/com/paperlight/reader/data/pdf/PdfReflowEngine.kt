@@ -11,9 +11,6 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
-import com.tom_roush.pdfbox.pdfparser.PDFStreamParser
-import com.tom_roush.pdfbox.contentstream.operator.Operator
-import com.tom_roush.pdfbox.cos.COSNumber
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -87,8 +84,9 @@ internal class PdfReflowEngine(private val context: Context) {
                 require(positionedOptions.chapters?.all { it.startPage in 1..totalPages && it.title.isNotBlank() } != false) { "A chapter title or start page is invalid." }
             }
             val identity = if (mode == "Positioned") positionedOptions.ranges.joinToString(";") { "${it.startPage},${it.endPage},${it.override.name}" } else ""
-            val checkpoint = PdfEpubCheckpointStore(checkpointDirectory, inputHash, mode, totalPages, identity) { number ->
-                mode == "Positioned" && positionedOverride(positionedOptions, number) == PdfPositionedOverride.Rebuild
+            val checkpoint = PdfEpubCheckpointStore(checkpointDirectory, inputHash, mode, totalPages, identity) { number, version ->
+                val choice = positionedOverride(positionedOptions, number)
+                mode == "Positioned" && (choice == PdfPositionedOverride.Auto || (version < 5 && choice == PdfPositionedOverride.Rebuild))
             }
             val title = fallbackTitle
             val author = document.documentInformation.author?.trim().orEmpty()
@@ -223,9 +221,8 @@ internal class PdfReflowEngine(private val context: Context) {
         width: Float, height: Float, ocr: suspend () -> List<PdfTextLine>): Pair<List<PdfTextLine>, Boolean> {
         if (choice == PdfPositionedOverride.KeepImage) return emptyList<PdfTextLine>() to false
         val page = document.getPage(number - 1)
-        val native = if (page.rotation % 360 == 0 && (choice == PdfPositionedOverride.Rebuild || (number > 1 && positionedPageSafe(page)))) extractPositionedGlyphs(document, number) else emptyList()
+        val native = if (page.rotation % 360 == 0) extractPositionedGlyphs(document, number) else emptyList()
         if (native.any { it.text.isNotBlank() }) return native to false
-        if (choice != PdfPositionedOverride.Rebuild) return emptyList<PdfTextLine>() to false
         // Hybrid words and OCR both use top-edge bounds; positioned HTML expects a baseline.
         fun positionedWords(words: List<PdfTextLine>): List<PdfTextLine> = words
             .filter { it.text.isNotBlank() && it.x.isFinite() && it.y.isFinite() && it.width.isFinite() && it.fontSize.isFinite() && it.width > 0 && it.fontSize > 0 && it.x < width && it.y < height && it.x + it.width > 0 && it.y + it.fontSize > 0 }
@@ -278,9 +275,7 @@ internal class PdfReflowEngine(private val context: Context) {
                                     lines.isNotEmpty() -> "Page will be rebuilt from native text"
                                     override == PdfPositionedOverride.KeepImage -> "Page will be kept as an image as requested"
                                     override == PdfPositionedOverride.Rebuild -> "No usable native or OCR text; export will fail for page $pageNumber"
-                                    pageNumber == 1 -> "Cover is kept as an image automatically"
-                                    !positionedPageSafe(page) -> "Graphics, rotation, or unsupported page content; page will be kept as an image"
-                                    else -> "No usable native text or supported glyphs; page will be kept as an image"
+                                    else -> "No usable native or OCR text; page will be kept as an image"
                                 }
                                 PdfPositionedPreview(image, record, diagnostic, extractOutlines(document).map { PdfPositionedChapter(it.title, it.pageNumber) }, document.numberOfPages)
                             } catch (failure: Throwable) { image.delete(); throw failure }
@@ -416,35 +411,6 @@ internal class PdfReflowEngine(private val context: Context) {
             append("</div>")
         }
     }
-
-    /** Only accept streams whose marks can be represented by our simple HTML text renderer. */
-    internal fun positionedPageSafe(page: PDPage): Boolean = try {
-        if (page.rotation % 360 != 0 || page.annotations.isNotEmpty()) false else {
-            val parser = PDFStreamParser(page)
-            parser.parse()
-            val operands = mutableListOf<Any>()
-            var safe = true
-            val allowed = setOf("q", "Q", "BT", "ET", "Tf", "Td", "TD", "T*", "Tj", "TJ", "'", "\"", "Tc", "Tw", "TL")
-            for (token in parser.tokens) {
-                if (token is Operator) {
-                    val op = token.name
-                    safe = safe && when (op) {
-                        in allowed -> true
-                        "g", "G" -> operands.size == 1 && (operands[0] as? COSNumber)?.floatValue() == 0f
-                        "rg", "RG" -> operands.size == 3 && operands.all { (it as? COSNumber)?.floatValue() == 0f }
-                        "Tr", "Ts" -> operands.size == 1 && (operands[0] as? COSNumber)?.floatValue() == 0f
-                        "Tz" -> operands.size == 1 && (operands[0] as? COSNumber)?.floatValue() == 100f
-                        "Tm" -> operands.size == 6 && operands.take(4).map { (it as? COSNumber)?.floatValue() } == listOf(1f, 0f, 0f, 1f)
-                        else -> false
-                    }
-                    operands.clear()
-                } else operands.add(token)
-            }
-            safe && page.resources != null && page.resources.fontNames.all { name ->
-                positionedFontFamily(page.resources.getFont(name)?.name) != null
-            }
-        }
-    } catch (_: Exception) { false }
 
     private fun positionedFontFamily(name: String?): Int? {
         val base = name?.substringAfter('+')?.lowercase()?.replace(Regex("[^a-z0-9]"), "") ?: return null

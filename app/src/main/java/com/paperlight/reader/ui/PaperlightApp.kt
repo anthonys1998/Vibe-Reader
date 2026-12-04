@@ -995,7 +995,7 @@ private fun PaperlightAppContent(
                         val detail = when (mode) {
                             PdfEpubMode.Text -> "Extracts selectable text and OCRs scanned pages. Complex layouts may still read out of order."
                             PdfEpubMode.Hybrid -> "Keeps the original pages with searchable, selectable text."
-                            PdfEpubMode.Positioned -> "Keeps text in place on suitable pages. The first page, scans, graphics, and uncertain layouts remain images."
+                            PdfEpubMode.Positioned -> "Auto tries to rebuild each page using native text or OCR, keeping it as an image if rebuilding fails."
                             PdfEpubMode.Images -> "Keeps every PDF page, including contents, as one EPUB page. Text is not selectable."
                         }
                         Row(

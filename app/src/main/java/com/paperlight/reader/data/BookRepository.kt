@@ -259,7 +259,7 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
                 val shown = pages.take(20).joinToString(", ")
                 val pageList = "$shown${if (pages.size > 20) ", and ${pages.size - 20} more" else ""}"
                 if (job.mode == PdfEpubMode.Positioned.name) {
-                    "Pages kept as images (first page, scans, graphics, or uncertain layouts): $pageList."
+                    "Pages kept as images: $pageList."
                 } else {
                     "Pages kept as images because text order was uncertain: $pageList."
                 }
@@ -387,8 +387,18 @@ class BookRepository(private val context: Context, private val dao: BookDao) {
         options: PdfPositionedOptions,
     ): PdfConversionJobEntity {
         val storedSourceName = sourceName.take(512)
-        val optionsJson = org.json.JSONObject(PdfPositionedOptionsCodec.encode(if (mode == PdfEpubMode.Positioned) options else PdfPositionedOptions()))
+        val legacyOptionsJson = org.json.JSONObject(PdfPositionedOptionsCodec.encode(if (mode == PdfEpubMode.Positioned) options else PdfPositionedOptions()))
             .put("coverRevision", 1).toString()
+        val optionsJson = if (mode == PdfEpubMode.Positioned) org.json.JSONObject(legacyOptionsJson).put("autoRevision", 1).toString() else legacyOptionsJson
+        if (mode == PdfEpubMode.Positioned) {
+            val legacy = dao.matchingPdfConversionJob(hash, storedSourceName, mode.name, legacyOptionsJson, libraryId)
+            if (legacy != null && legacy.status != PdfConversionJobState.COMPLETED) {
+                com.paperlight.reader.data.pdf.PdfPasswordStore(context).save(legacy.id, password)
+                if (legacy.autoRun) PdfConversionRecoveryWorker.schedule(context, legacy)
+                temporary.delete()
+                return legacy
+            }
+        }
         dao.matchingPdfConversionJob(hash, storedSourceName, mode.name, optionsJson, libraryId)?.let { existing ->
             if (existing.status != PdfConversionJobState.COMPLETED || dao.bookById(existing.resultBookId) != null) {
                 com.paperlight.reader.data.pdf.PdfPasswordStore(context).save(existing.id, password)
