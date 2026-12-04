@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
@@ -165,20 +166,33 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
         val activeBook = book!!
         val activeChapter = chapter!!
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                TextButton(onClick = {
-                    book = null; chapter = null; loading = true; suppressedUrl = null
-                    currentUrl = adjacentWtrUrl(activeChapter.url, activeChapter.order - 1)
-                    webView.loadUrl(currentUrl!!)
-                }, enabled = activeChapter.order > 1) { Text("Previous chapter") }
-                TextButton(onClick = returnToWebsite) { Text("Website") }
-                TextButton(onClick = {
-                    book = null; chapter = null; loading = true; suppressedUrl = null
-                    currentUrl = adjacentWtrUrl(activeChapter.url, activeChapter.order + 1)
-                    webView.loadUrl(currentUrl!!)
-                }, enabled = activeChapter.order < activeChapter.count) { Text("Next chapter") }
+            Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
+                key(activeChapter.url) { EpubReaderScreen(activeBook, emptyList(), onBack = returnToWebsite, onProgress = {}) }
             }
-            key(activeChapter.url) { EpubReaderScreen(activeBook, emptyList(), onBack = returnToWebsite, onProgress = {}) }
+            Surface(color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface) {
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Previous chapter" }, onClick = {
+                            book = null; chapter = null; loading = true; suppressedUrl = null
+                            currentUrl = adjacentWtrUrl(activeChapter.url, activeChapter.order - 1)
+                            webView.loadUrl(currentUrl!!)
+                        }, enabled = activeChapter.order > 1) { Text("Previous") }
+                        TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = returnToWebsite) { Text("Website") }
+                        Button(modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Next chapter" }, onClick = {
+                            book = null; chapter = null; loading = true; suppressedUrl = null
+                            currentUrl = adjacentWtrUrl(activeChapter.url, activeChapter.order + 1)
+                            webView.loadUrl(currentUrl!!)
+                        }, enabled = activeChapter.order < activeChapter.count) { Text("Next") }
+                    }
+                }
+            }
         }
         return
     }
