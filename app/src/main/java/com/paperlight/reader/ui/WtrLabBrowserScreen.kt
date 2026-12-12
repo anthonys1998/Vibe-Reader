@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
@@ -144,7 +145,8 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
     LaunchedEffect(requestId) {
         val url = pendingUrl ?: return@LaunchedEffect
         val attempt = requestId
-        repeat(30) {
+        var refreshedStalePage = false
+        repeat(30) { poll ->
             if (requestId != attempt || navigationError != null) return@LaunchedEffect
             if (failed) {
                 navigationError = "Could not load this chapter. Check your connection and try again."
@@ -153,6 +155,12 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
             if (currentUrl == url && webView.url == url) {
                 val raw = withTimeoutOrNull(1500) { webView.javascriptResult(WTR_EXTRACT_SCRIPT) }
                 val data = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                // Next.js retains the initial document's data after client-side navigation.
+                // Reload once so the current chapter has its own server-provided identity.
+                if (data?.optString("url") == url && data.optBoolean("stale") && poll >= 3 && !refreshedStalePage) {
+                    refreshedStalePage = true
+                    webView.reload()
+                }
                 if (data?.optString("url") == url && data.optBoolean("blocked")) {
                     navigationError = "This chapter is locked or unavailable on the website."
                     return@LaunchedEffect
@@ -220,18 +228,61 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
     }
     BackHandler(onBack = goBack)
     Box(Modifier.fillMaxSize()) {
-        // Keep the same WebView attached while the reader is visible so chapter loads continue.
-        AndroidView(
-            factory = { webView },
-            modifier = Modifier.fillMaxSize().padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp),
-            update = {
-                it.importantForAccessibility = if (failed || book != null) {
-                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                } else {
-                    View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        Scaffold(modifier = if (book != null) Modifier.clearAndSetSemantics {} else Modifier, topBar = {
+            TopAppBar(
+                title = { Text("WTR-LAB", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                navigationIcon = {
+                    IconButton(onClick = { webView.goBack() }, enabled = canGoBack) {
+                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Go back")
+                    }
+                },
+                actions = {
+                    if (currentUrl != null && isWtrChapterUrl(currentUrl!!)) {
+                        FilledTonalButton(onClick = { currentUrl?.let { url -> requestId++; pendingUrl = url; navigationError = null } }, enabled = pendingUrl == null && !failed) { Text("Read") }
+                    }
+                    IconButton(onClick = retry) { Icon(Icons.Rounded.Refresh, contentDescription = "Reload") }
+                    IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Close WTR-LAB") }
+                },
+            )
+        }) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                if (loading || (pendingUrl != null && navigationError == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (pendingUrl != null) {
+                    Surface(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                        color = if (navigationError == null) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.errorContainer) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(navigationError ?: "Preparing chapter…", Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = { requestId++; pendingUrl = null; navigationError = null }) { Text("Cancel") }
+                            if (navigationError != null) TextButton(onClick = { requestId++; navigationError = null }) { Text("Retry") }
+                        }
+                    }
                 }
-            },
-        )
+                Box(Modifier.fillMaxSize()) {
+                    AndroidView(
+                        factory = { webView },
+                        modifier = Modifier.fillMaxSize(),
+                        update = {
+                            it.importantForAccessibility = if (failed || book != null) {
+                                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                            } else {
+                                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                            }
+                        },
+                    )
+                    if (failed) {
+                        Surface(Modifier.fillMaxSize().semantics { liveRegion = LiveRegionMode.Polite }) {
+                            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Could not load this page", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(8.dp))
+                                Text("Check your connection and try again.", style = MaterialTheme.typography.bodyMedium)
+                                Spacer(Modifier.height(16.dp))
+                                Button(onClick = retry) { Text("Retry") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (book != null && chapter != null) {
             val activeBook = book!!
             val activeChapter = chapter!!
@@ -285,48 +336,6 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                     }
                 }
             }
-        } else {
-            Scaffold(containerColor = androidx.compose.ui.graphics.Color.Transparent, topBar = {
-                TopAppBar(
-                    title = { Text("WTR-LAB") },
-                    navigationIcon = {
-                        IconButton(onClick = { webView.goBack() }, enabled = canGoBack) {
-                            Icon(Icons.Rounded.ArrowBack, contentDescription = "Go back")
-                        }
-                    },
-                    actions = {
-                        if (currentUrl != null && isWtrChapterUrl(currentUrl!!)) {
-                            TextButton(onClick = { currentUrl?.let { url -> requestId++; pendingUrl = url; navigationError = null } }, enabled = pendingUrl == null && !failed) { Text("Read") }
-                        }
-                        IconButton(onClick = retry) { Icon(Icons.Rounded.Refresh, contentDescription = "Reload") }
-                        IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Close WTR-LAB") }
-                    },
-                )
-            }) { padding ->
-                Column(Modifier.fillMaxSize().padding(padding)) {
-                    if (loading || (pendingUrl != null && navigationError == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (pendingUrl != null) {
-                        Surface(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(navigationError ?: "Preparing chapter...", Modifier.weight(1f))
-                                TextButton(onClick = { requestId++; pendingUrl = null; navigationError = null }) { Text("Cancel") }
-                                if (navigationError != null) TextButton(onClick = { requestId++; navigationError = null }) { Text("Retry") }
-                            }
-                        }
-                    }
-                    if (failed) {
-                        Surface(Modifier.fillMaxSize().semantics { liveRegion = LiveRegionMode.Polite }) {
-                            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Could not load this page", style = MaterialTheme.typography.titleMedium)
-                                Spacer(Modifier.height(8.dp))
-                                Text("Check your connection and try again.", style = MaterialTheme.typography.bodyMedium)
-                                Spacer(Modifier.height(16.dp))
-                                Button(onClick = retry) { Text("Retry") }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -354,10 +363,10 @@ private val WTR_EXTRACT_SCRIPT = """
     (() => {
       const result = {url: location.href};
       try {
-        const page = JSON.parse(document.querySelector('#__NEXT_DATA__').textContent).props.pageProps;
-        const chapter = page.serie.chapter, series = page.serie.serie_data;
+        const page = JSON.parse(document.querySelector('#__NEXT_DATA__')?.textContent || '{}').props?.pageProps;
+        const chapter = page?.serie?.chapter, series = page?.serie?.serie_data;
         const match = location.pathname.match(/\/novel\/([0-9]+)\/[^/]+\/chapter-([1-9][0-9]*)$/);
-        if (!match || !chapter || Number(match[1]) !== chapter.raw_id || Number(match[2]) !== chapter.order)
+        if (!match || !chapter || !series || Number(match[1]) !== Number(chapter.raw_id) || Number(match[2]) !== Number(chapter.order))
           return JSON.stringify({...result, stale: true});
         if (chapter.locked || !chapter.released || document.querySelector('.chapter-gate'))
           return JSON.stringify({...result, blocked: true});

@@ -2,6 +2,10 @@ package com.paperlight.reader.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -34,12 +38,23 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHighest = Color(0xFF42372C)
 )
 
+private val readerTypography = Typography().let { base ->
+    base.copy(
+        headlineSmall = base.headlineSmall.copy(fontFamily = FontFamily.Serif),
+        titleLarge = base.titleLarge.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium),
+        titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+        labelSmall = base.labelSmall.copy(fontSize = 12.sp, letterSpacing = 0.1.sp),
+        bodySmall = base.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp)
+    )
+}
+
 @Composable
 fun PaperlightTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
+        typography = readerTypography,
         colorScheme = if (darkTheme) DarkColors else LightColors,
         content = content
     )

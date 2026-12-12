@@ -10,6 +10,7 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
@@ -116,6 +117,58 @@ class PdfReflowEngineTest {
         val imageOutput = File(temporaryFolder.root, "images.epub")
         engine.convert(input, imageOutput, "fixture", "Images", File(temporaryFolder.root, "images-checkpoint"), { null }, { _, _, _ -> })
         assertTrue(output.length() < imageOutput.length())
+    }
+
+    @Test
+    fun positionedAutoPreservesRasterHeadingsAlongsideNativeBody() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        PDFBoxResourceLoader.init(context)
+        val bodyText = "Native body text remains available for rebuilding this page."
+        val input = createPdf(pageCount = 1) { document, pages ->
+            drawLine(document, pages[0], bodyText, 610f)
+            val heading = Bitmap.createBitmap(170, 36, Bitmap.Config.ARGB_8888)
+            try {
+                heading.eraseColor(android.graphics.Color.BLACK)
+                val image = LosslessFactory.createFromImage(document, heading)
+                PDPageContentStream(document, pages[0], PDPageContentStream.AppendMode.APPEND, true, true).use {
+                    it.drawImage(image, 50f, 730f, 140f, 36f)
+                    it.drawImage(image, 50f, 680f, 170f, 36f)
+                }
+            } finally { heading.recycle() }
+            document.protect(StandardProtectionPolicy("owner", "", AccessPermission()).apply { encryptionKeyLength = 128 })
+        }
+        val engine = PdfReflowEngine(context)
+        PDDocument.load(input).use { document ->
+            assertTrue(engine.extractHybridWords(document, 1).joinToString(" ") { it.text }.contains(bodyText))
+        }
+        for (choice in listOf(PdfPositionedOverride.Auto, PdfPositionedOverride.Rebuild)) {
+            val preview = engine.preview(input, 1, override = choice)
+            try {
+                assertEquals(choice == PdfPositionedOverride.Auto, preview.page.imageFallback)
+                assertTrue(preview.page.lines.isNotEmpty())
+            } finally { preview.imageFile.delete() }
+            val output = File(temporaryFolder.root, "raster-heading-$choice.epub")
+            val options = PdfPositionedOptions(ranges = listOf(PdfPositionedRange(1, 1, choice)))
+            val result = engine.convert(input, output, "Fixture", "Positioned",
+                File(temporaryFolder.root, "raster-heading-$choice-checkpoint"), { null }, { _, _, _ -> }, positionedOptions = options)
+            assertEquals(if (choice == PdfPositionedOverride.Auto) listOf(1) else emptyList<Int>(),
+                (result as PdfConversionResult.Completed).fallbackPageNumbers)
+            ZipFile(output).use { zip ->
+                assertEquals(choice == PdfPositionedOverride.Auto, zip.getEntry("EPUB/page-1.jpg") != null)
+                val chapter = zip.getInputStream(zip.getEntry("EPUB/chapter-0001.xhtml")).bufferedReader().use { it.readText() }
+                if (choice == PdfPositionedOverride.Auto) {
+                    assertTrue(chapter.contains("page-1.jpg"))
+                    assertTrue(chapter.contains("class=\"pdf-hybrid-page\""))
+                    assertTrue(chapter.contains("class=\"pdf-hybrid-word\""))
+                    assertTrue(chapter.contains("color:transparent"))
+                    val text = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(chapter.byteInputStream()).documentElement.textContent
+                    assertTrue(text.contains(bodyText))
+                } else {
+                    val text = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(chapter.byteInputStream()).documentElement.textContent
+                    assertTrue(text.contains(bodyText))
+                }
+            }
+        }
     }
 
     @Test

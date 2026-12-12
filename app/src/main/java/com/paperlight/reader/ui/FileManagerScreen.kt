@@ -109,7 +109,7 @@ internal fun FileManagerScreen(
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.headlineSmall,
                 )
-                if (mode != FileManagerMode.Browse) TextButton(onClick = onClose) { Text("Cancel") }
+                TextButton(onClick = onClose) { Text(if (mode == FileManagerMode.Browse) "Library" else "Cancel") }
             }
         }
         if (!hasAccess) {
@@ -129,7 +129,7 @@ internal fun FileManagerScreen(
                 TextButton(onClick = { path = folder.parentFile?.absolutePath ?: primary.absolutePath },
                     enabled = roots.none { it.absolutePath == path }) { Text("Up") }
                 Text(folder.absolutePath, Modifier.weight(1f), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall)
             }
             if (roots.size > 1) Row(Modifier.padding(horizontal = 16.dp)) {
                 roots.forEachIndexed { index, root ->
@@ -173,7 +173,7 @@ internal fun FileManagerScreen(
                             }
                             Icon(icon, contentDescription = null, tint = tint)
                         },
-                        headlineContent = { Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        headlineContent = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(if (entry.isDirectory) "Folder" else "${BookRepository.formatOf(entry.name)} file") },
                         trailingContent = if (importingBook) {
                             { Checkbox(checked = selected, onCheckedChange = null) }

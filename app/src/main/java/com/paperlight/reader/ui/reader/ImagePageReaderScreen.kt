@@ -350,7 +350,7 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
         if (barsVisible) Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().shadow(8.dp).background(palette.panel).statusBarsPadding().displayCutoutPadding().padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back to library", tint = palette.ink) }
-            Text(book.title, Modifier.weight(1f), color = palette.ink, maxLines = 1,
+            Text(book.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = palette.ink, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
             IconButton(onClick = { settingsVisible = true }) { Icon(Icons.Rounded.MoreVert, "Reader settings", tint = palette.ink) }
         }
@@ -364,12 +364,12 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
                 IconButton(enabled = zoom > 1f, onClick = {
                     zoom = (zoom / 1.25f).coerceAtLeast(1f)
                     pan = Offset.Zero
-                }) { Icon(Icons.Rounded.ZoomOut, "Zoom out", tint = palette.ink) }
+                }) { Icon(Icons.Rounded.ZoomOut, "Zoom out", tint = palette.ink.copy(alpha = if (zoom > 1f) 1f else .38f)) }
                 TextButton(onClick = { zoom = 1f; pan = Offset.Zero }) {
                     Text("${(zoom * 100).toInt()}% · Reset", color = palette.ink)
                 }
                 IconButton(enabled = zoom < 4f, onClick = { zoom = (zoom * 1.25f).coerceAtMost(4f) }) {
-                    Icon(Icons.Rounded.ZoomIn, "Zoom in", tint = palette.ink)
+                    Icon(Icons.Rounded.ZoomIn, "Zoom in", tint = palette.ink.copy(alpha = if (zoom < 4f) 1f else .38f))
                 }
             }
         }

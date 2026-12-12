@@ -337,6 +337,7 @@ internal fun BookDiscoveryScreen(
         detailsError = null
     }
 
+    androidx.activity.compose.BackHandler(enabled = manageSources) { manageSources = false }
     val shown = visiblePage
     LazyVerticalGrid(
         columns = GridCells.Adaptive(150.dp),
@@ -347,19 +348,13 @@ internal fun BookDiscoveryScreen(
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { if (manageSources) manageSources = false else onDismiss() }) {
-                        Icon(Icons.Rounded.ArrowBack,
-                            contentDescription = if (manageSources) "Back to Discover" else "Back to library")
-                    }
-                    Text(if (manageSources) "Discovery sources" else "Discover books",
-                        Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    if (!manageSources) TextButton(enabled = downloadingId == null, onClick = { manageSources = true }) {
-                        Icon(Icons.Rounded.Settings, contentDescription = null)
-                        Text("Sources")
-                    }
-                }
                 if (manageSources) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { manageSources = false }) {
+                            Icon(Icons.Rounded.ArrowBack, "Back to Discover")
+                        }
+                        Text("Discovery sources", style = MaterialTheme.typography.titleLarge)
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Enable a source to browse. Custom OPDS and HTML sources can be edited or removed.",
                             Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -397,6 +392,9 @@ internal fun BookDiscoveryScreen(
                             enabled = selectedSource != null && !loading && downloadingId == null) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "Refresh source")
                         }
+                        IconButton(enabled = downloadingId == null, onClick = { manageSources = true }) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "Manage sources")
+                        }
                     }
                     selectedSource?.let { source ->
                         Text(source.baseUrl, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -414,7 +412,7 @@ internal fun BookDiscoveryScreen(
                             else -> emptyList()
                         }
                         if (modeOptions.isNotEmpty()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                                 modeOptions.forEach { (value, label) ->
                                     FilterChip(selected = mode == value, enabled = downloadingId == null, onClick = {
                                         mode = value
@@ -447,7 +445,7 @@ internal fun BookDiscoveryScreen(
                         label = { Text(when {
                             localHtmlFilter -> "Filter this page"
                             supportsSearch -> "Title or author"
-                            else -> "Search not advertised"
+                            else -> "Search unavailable"
                         }) },
                         enabled = (supportsSearch || localHtmlFilter) && downloadingId == null,
                         singleLine = true,
@@ -468,11 +466,14 @@ internal fun BookDiscoveryScreen(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (selectedSource?.kind == DiscoverySourceKind.HTML) {
-                        Text(if (localHtmlFilter) "Search filters this listing. Edit the source to configure site search and Latest or Popular pages."
-                            else "Search uses the saved site URL template; Latest and Popular use their saved listing URLs.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("This listing uses saved CSS selectors. If results are missing, edit or suggest selectors; sign-in sites are unsupported.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (localHtmlFilter || error != null) {
+                            Text(
+                                if (localHtmlFilter) "Filtering this page only. Set up site search in Sources."
+                                else "Check the listing settings in Sources. Sign-in sites are unsupported.",
+                                Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         page?.detectedConfig?.let { suggestion ->
                             TextButton(enabled = downloadingId == null, onClick = {
                                 beginEdit(selectedSource, suggestion, page?.books.orEmpty().take(4).map { it.title })
@@ -494,10 +495,9 @@ internal fun BookDiscoveryScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (selectedSource != null) {
-                        Row(Modifier.fillMaxWidth().padding(top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Layout", style = MaterialTheme.typography.labelLarge)
+                            Text("Layout", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelLarge)
                             FilterChip(selected = gridLayout, enabled = downloadingId == null, onClick = {
                                 gridLayout = true
                                 discoveryPreferences.edit().putBoolean("catalogGridLayout", true).apply()

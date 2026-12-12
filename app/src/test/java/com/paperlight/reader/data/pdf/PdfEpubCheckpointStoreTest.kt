@@ -119,7 +119,7 @@ class PdfEpubCheckpointStoreTest {
     fun migrationOnlyInvalidatesLegacyRebuildImagesOnce() {
         val directory = temporaryFolder.newFolder("rebuild-migration")
         val identity = "1,2,Rebuild;3,3,KeepImage"
-        fun open() = PdfEpubCheckpointStore(directory, "a".repeat(64), "Positioned", 3, identity) { number, _ -> number <= 2 }
+        fun open() = PdfEpubCheckpointStore(directory, "a".repeat(64), "Positioned", 3, identity) { number, version -> number <= 2 && version < 5 }
         val old = open()
         for (number in listOf(1, 3)) {
             val image = File(directory, "image-$number.tmp").apply { writeText("image $number") }
@@ -158,6 +158,24 @@ class PdfEpubCheckpointStoreTest {
         migrated.commitPage(PdfPageRecord(1, 612f, 792f, emptyList(), false, true),
             File(directory, "fallback.tmp").apply { writeText("fallback") })
         assertTrue(open().hasPage(1))
+    }
+
+    @Test
+    fun versionSixReevaluatesAutoTextPagesButKeepsForcedPages() {
+        val directory = temporaryFolder.newFolder("mixed-auto-migration")
+        fun open() = PdfEpubCheckpointStore(directory, "a".repeat(64), "Positioned", 3) { number, _ -> number == 1 }
+        val original = open()
+        for (number in 1..3) {
+            original.commitPage(PdfPageRecord(number, 612f, 792f, listOf(PdfTextLine("text", 1f, 1f, 1f, 1f)), false, false))
+        }
+        val manifest = File(directory, "manifest.bin")
+        manifest.writeBytes(manifest.readBytes().apply { this[7] = 6 })
+        val migrated = open()
+        assertFalse(migrated.hasPage(1))
+        assertTrue(migrated.hasPage(2))
+        assertTrue(migrated.hasPage(3))
+        migrated.commitPage(PdfPageRecord(1, 612f, 792f, listOf(PdfTextLine("new", 1f, 1f, 1f, 1f)), false, false))
+        assertEquals("new", open().readPage(1).lines.single().text)
     }
 
     private fun store(directory: File, hash: String = "a".repeat(64)) =

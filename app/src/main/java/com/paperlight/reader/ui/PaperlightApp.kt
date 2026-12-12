@@ -15,6 +15,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +56,8 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.SelectAll
@@ -61,7 +68,7 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.Accessibility
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -507,7 +514,7 @@ private fun PaperlightAppContent(
             .filterIsInstance<android.app.Activity>().firstOrNull()
         activity?.let {
             androidx.core.view.WindowCompat.getInsetsController(it.window, libraryView).apply {
-                isAppearanceLightStatusBars = false
+                isAppearanceLightStatusBars = !libraryDark
                 isAppearanceLightNavigationBars = !libraryDark
             }
         }
@@ -533,6 +540,10 @@ private fun PaperlightAppContent(
     }
     val activeLibrary = libraries.find { it.id == activeLibraryId }
     val title = activeLibrary?.name ?: "All books"
+    BackHandler(searchVisible && !showBookDiscovery && !drawer.isOpen) {
+        search = ""
+        searchVisible = false
+    }
     BackHandler(selectedBooks.isNotEmpty()) { selectedBooks = emptySet() }
     BackHandler(showBookDiscovery && !showCreateFromWeb && !showGroqApiKeyScreen) { showBookDiscovery = false }
     BackHandler(pagerState.currentPage == 1 || fileManagerMode != FileManagerMode.Browse) { returnToLibrary() }
@@ -632,14 +643,21 @@ private fun PaperlightAppContent(
         drawerContent = {
             ModalDrawerSheet(Modifier.widthIn(max = 320.dp)) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Vibe Reader", Modifier.padding(24.dp), fontFamily = FontFamily.Serif,
+                Text("Vibe Reader", Modifier.padding(horizontal = 28.dp, vertical = 20.dp), fontFamily = FontFamily.Serif,
                     style = MaterialTheme.typography.headlineMedium)
                 NavigationDrawerItem(label = { Text("All books") }, selected = activeLibraryId == null && !showBookDiscovery,
                     icon = { Icon(Icons.Rounded.LibraryBooks, null) }, badge = { Text("${books.size}") },
                     onClick = { activeLibraryId = null; selectedBooks = emptySet(); showBookDiscovery = false; scope.launch { drawer.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp))
-                Text("Libraries", Modifier.padding(start = 28.dp, top = 24.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.labelLarge)
+                NavigationDrawerItem(label = { Text("Discover") }, selected = showBookDiscovery,
+                    icon = { Icon(Icons.Rounded.Search, null) },
+                    onClick = { selectedBooks = emptySet(); showWebNovelJobs = false; showBookDiscovery = true; scope.launch { drawer.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp))
+                NavigationDrawerItem(label = { Text("WTR-LAB") }, selected = false,
+                    icon = { Icon(Icons.Rounded.Language, null) },
+                    onClick = { showWtrLab = true; scope.launch { drawer.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp))
+                DrawerHeading("Libraries")
                 libraries.forEach { library ->
                         NavigationDrawerItem(label = { Text(library.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             selected = activeLibraryId == library.id && !showBookDiscovery,
@@ -652,7 +670,7 @@ private fun PaperlightAppContent(
                     icon = { Icon(Icons.Rounded.CreateNewFolder, null) },
                     onClick = { libraryName = ""; libraryError = null; editingLibraryId = null; showCreateLibrary = true; scope.launch { drawer.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp))
-                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                DrawerHeading("Files")
                 NavigationDrawerItem(label = { Text("Import books") }, selected = false,
                     icon = { Icon(Icons.Rounded.Add, null) }, onClick = { showFileManager(FileManagerMode.Import) },
                     modifier = Modifier.padding(horizontal = 12.dp))
@@ -664,36 +682,35 @@ private fun PaperlightAppContent(
                     icon = { Icon(Icons.Rounded.FolderOpen, null) }, onClick = {
                         showFileManager(FileManagerMode.Browse)
                     }, modifier = Modifier.padding(horizontal = 12.dp))
+                DrawerHeading("Conversions")
                 NavigationDrawerItem(label = { Text("Create EPUB from website") }, selected = false,
                     icon = { Icon(Icons.Rounded.Link, null) }, onClick = { beginManualWebsiteConversion(); scope.launch { drawer.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp))
                 NavigationDrawerItem(label = { Text("Website conversions") }, selected = false,
-                    icon = { Icon(Icons.Rounded.Link, null) }, badge = { Text("${webNovelJobs.count { it.status !in setOf(WebNovelJobState.COMPLETED, WebNovelJobState.CANCELLED) }}") },
+                    icon = { Icon(Icons.Rounded.History, null) }, badge = {
+                        val count = webNovelJobs.count { it.status !in setOf(WebNovelJobState.COMPLETED, WebNovelJobState.CANCELLED) }
+                        if (count > 0) Text(count.toString())
+                    },
                     onClick = { showWebNovelJobs = true; scope.launch { drawer.close() } },
-                    modifier = Modifier.padding(horizontal = 12.dp))
-                NavigationDrawerItem(label = { Text("PDF conversions") }, selected = false,
-                    icon = { Icon(Icons.Rounded.PictureAsPdf, null) },
-                    badge = { Text("${pdfConversionJobs.count { it.status !in setOf(PdfConversionJobState.COMPLETED, PdfConversionJobState.CANCELLED) }}") },
-                    onClick = { showPdfConversionJobs = true; scope.launch { drawer.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp))
                 NavigationDrawerItem(label = { Text("Convert PDF to EPUB") }, selected = false,
                     icon = { Icon(Icons.Rounded.PictureAsPdf, null) },
                     onClick = { showFileManager(FileManagerMode.ConvertPdf) },
                     modifier = Modifier.padding(horizontal = 12.dp))
-                NavigationDrawerItem(label = { Text("Discover") }, selected = showBookDiscovery,
-                    icon = { Icon(Icons.Rounded.Search, null) },
-                    onClick = { selectedBooks = emptySet(); showWebNovelJobs = false; showBookDiscovery = true; scope.launch { drawer.close() } },
+                NavigationDrawerItem(label = { Text("PDF conversions") }, selected = false,
+                    icon = { Icon(Icons.Rounded.History, null) },
+                    badge = {
+                        val count = pdfConversionJobs.count { it.status !in setOf(PdfConversionJobState.COMPLETED, PdfConversionJobState.CANCELLED) }
+                        if (count > 0) Text(count.toString())
+                    },
+                    onClick = { showPdfConversionJobs = true; scope.launch { drawer.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp))
-                NavigationDrawerItem(label = { Text("WTR-LAB") }, selected = false,
-                    icon = { Icon(Icons.Rounded.Link, null) },
-                    onClick = { showWtrLab = true; scope.launch { drawer.close() } },
-                    modifier = Modifier.padding(horizontal = 12.dp))
-                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                DrawerHeading("Settings and data")
                 NavigationDrawerItem(label = { Text("Reading statistics") }, selected = false,
                     icon = { Icon(Icons.Rounded.BarChart, null) }, onClick = { showStatistics = true; scope.launch { drawer.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp))
                 NavigationDrawerItem(label = { Text("App settings") }, selected = false,
-                    icon = { Icon(Icons.Rounded.Accessibility, null) }, onClick = { showAccessibility = true; scope.launch { drawer.close() } },
+                    icon = { Icon(Icons.Rounded.Settings, null) }, onClick = { showAccessibility = true; scope.launch { drawer.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp))
                 NavigationDrawerItem(label = { Text("Groq AI key") }, selected = false,
                     icon = { Icon(Icons.Rounded.Key, null) }, onClick = { showGroqApiKeyScreen = true; scope.launch { drawer.close() } },
@@ -721,22 +738,14 @@ private fun PaperlightAppContent(
                     if (showBookDiscovery) {
                         Text("Discover", maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Serif)
                     } else if (selectedBooks.isNotEmpty()) {
-                        val selectedPdf = selectedBooks.singleOrNull()?.let { id ->
-                            books.find { it.id == id && it.format == "PDF" }
-                        }
-                        if (selectedPdf != null) {
-                            IconButton(onClick = { chooseLibraryPdf(selectedPdf) }) {
-                                Icon(Icons.Rounded.PictureAsPdf, "Convert PDF to EPUB")
-                            }
-                        }
                         Text("${selectedBooks.size} selected", maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Serif)
                     } else {
                         Box {
                             Row(
-                                Modifier.clickable { showLibraryMenu = true }.padding(vertical = 6.dp),
+                                Modifier.heightIn(min = 48.dp).clickable { showLibraryMenu = true },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Serif)
+                                Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Serif)
                                 Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Choose library")
                             }
                             DropdownMenu(expanded = showLibraryMenu, onDismissRequest = { showLibraryMenu = false }) {
@@ -769,7 +778,9 @@ private fun PaperlightAppContent(
                 },
                 actions = {
                     if (showBookDiscovery) {
-                        Unit
+                        IconButton(onClick = { showBookDiscovery = false }) {
+                            Icon(Icons.Rounded.Close, "Close Discover")
+                        }
                     } else if (selectedBooks.isNotEmpty()) {
                         selectedBooks.singleOrNull()?.let { id -> books.firstOrNull { it.id == id } }?.let { selected ->
                             Box {
@@ -777,6 +788,13 @@ private fun PaperlightAppContent(
                                     Icon(Icons.Rounded.MoreVert, "Selected book actions")
                                 }
                                 DropdownMenu(expanded = showSelectedBookActions, onDismissRequest = { showSelectedBookActions = false }) {
+                                    if (selected.format == "PDF") {
+                                        DropdownMenuItem(
+                                            text = { Text("Convert PDF to EPUB") },
+                                            leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, null) },
+                                            onClick = { showSelectedBookActions = false; chooseLibraryPdf(selected) }
+                                        )
+                                    }
                                     DropdownMenuItem(text = { Text("Details") }, leadingIcon = { Icon(Icons.Rounded.Info, null) },
                                         onClick = { showSelectedBookActions = false; bookDetailsId = selected.id })
                                     DropdownMenuItem(text = { Text("Export") }, leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
@@ -791,7 +809,7 @@ private fun PaperlightAppContent(
                         IconButton(onClick = { selectedBooks = filtered.map { it.id }.toSet() }) { Icon(Icons.Rounded.SelectAll, "Select all visible books") }
                     } else {
                         IconButton(onClick = { searchVisible = !searchVisible; if (!searchVisible) search = "" }) {
-                            Icon(if (searchVisible) Icons.Rounded.Close else Icons.Rounded.Search, "Search books")
+                            Icon(if (searchVisible) Icons.Rounded.Close else Icons.Rounded.Search, if (searchVisible) "Close search" else "Search books")
                         }
                         Box {
                         IconButton(onClick = { showMoreActions = true }) { Icon(Icons.Rounded.MoreVert, "More library actions") }
@@ -832,17 +850,11 @@ private fun PaperlightAppContent(
                     }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF302820),
-                    navigationIconContentColor = Color(0xFFFFF4E3),
-                    titleContentColor = Color(0xFFFFF4E3),
-                    actionIconContentColor = Color(0xFFFFF4E3)
-                )
             )
         },
         bottomBar = { Spacer(Modifier.navigationBarsPadding()) }
       ) { padding ->
-          Column(Modifier.fillMaxSize().padding(padding)) {
+          Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
             if (showBookDiscovery) {
                 BookDiscoveryScreen(
                     sources = discoverySources,
@@ -899,10 +911,20 @@ private fun PaperlightAppContent(
                     }
                 }
             }
-            if (searchVisible) OutlinedTextField(
-                value = search, onValueChange = { search = it }, label = { Text("Title or author") },
-                singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            )
+            if (searchVisible) {
+                val focus = remember { FocusRequester() }
+                OutlinedTextField(
+                    value = search, onValueChange = { search = it }, label = { Text("Title or author") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (search.isNotEmpty()) IconButton(onClick = { search = "" }) {
+                            Icon(Icons.Rounded.Close, "Clear search")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).focusRequester(focus)
+                )
+                LaunchedEffect(focus) { focus.requestFocus() }
+            }
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${filtered.size} book${if (filtered.size == 1) "" else "s"}", Modifier.weight(1f),
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -925,16 +947,34 @@ private fun PaperlightAppContent(
                     FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(value) })
                 }
             }
-            if (filtered.isEmpty() && listView) {
-                Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Rounded.MenuBook, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(16.dp))
-                    Text(if (books.isEmpty()) "Your next read starts here" else "No books here yet", style = MaterialTheme.typography.titleLarge)
+            if (filtered.isEmpty()) {
+                val constrained = search.isNotEmpty() || filter != "All"
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (!constrained) {
+                        Icon(Icons.Rounded.MenuBook, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(16.dp))
+                    }
+                    Text(if (constrained) "No matching books" else "Your library is empty",
+                        style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(8.dp))
-                    Text(if (search.isNotBlank()) "Try another title or author." else "Import books or move them here from another library.",
-                        style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = { showFileManager(FileManagerMode.Import) }) { Icon(Icons.Rounded.Add, null); Text("Import books") }
+                    Text(if (constrained) "Try a different title, author or reading status." else "Import a book from your device to start reading.",
+                        textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(20.dp))
+                    if (constrained) {
+                        FilledTonalButton(onClick = { search = ""; searchVisible = false; filter = "All" }) {
+                            Text("Clear filters")
+                        }
+                    } else {
+                        Button(onClick = { showFileManager(FileManagerMode.Import) }) {
+                            Icon(Icons.Rounded.Add, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Import books")
+                        }
+                    }
                 }
             } else {
                 val toggle: (BookEntity) -> Unit = { book ->
@@ -995,17 +1035,17 @@ private fun PaperlightAppContent(
                         val detail = when (mode) {
                             PdfEpubMode.Text -> "Extracts selectable text and OCRs scanned pages. Complex layouts may still read out of order."
                             PdfEpubMode.Hybrid -> "Keeps the original pages with searchable, selectable text."
-                            PdfEpubMode.Positioned -> "Auto tries to rebuild each page using native text or OCR, keeping it as an image if rebuilding fails."
+                            PdfEpubMode.Positioned -> "Rebuilds text in place. Auto uses Hybrid for pages with text and graphics."
                             PdfEpubMode.Images -> "Keeps every PDF page, including contents, as one EPUB page. Text is not selectable."
                         }
                         Row(
-                            Modifier.fillMaxWidth().clickable { pdfConversionMode = mode }.padding(vertical = 10.dp),
+                            Modifier.fillMaxWidth().selectable(pdfConversionMode == mode, role = Role.RadioButton) { pdfConversionMode = mode }.padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(selected = pdfConversionMode == mode, onClick = null)
                             Column(Modifier.padding(start = 12.dp)) {
-                                Text(label)
-                                Text(detail, style = MaterialTheme.typography.bodySmall)
+                                Text(label, style = MaterialTheme.typography.titleSmall)
+                                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -1070,19 +1110,25 @@ private fun PaperlightAppContent(
                             libraryPreferences.edit().putInt("shelfColumns", count).apply()
                         }, label = { Text(count.toString()) })
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(markRecent, role = Role.Switch) { checked ->
+                            markRecent = checked
+                            libraryPreferences.edit().putBoolean("markRecent", checked).apply()
+                        }.heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text("Mark last read book", Modifier.weight(1f))
-                        Switch(checked = markRecent, onCheckedChange = {
-                            markRecent = it
-                            libraryPreferences.edit().putBoolean("markRecent", it).apply()
-                        })
+                        Switch(checked = markRecent, onCheckedChange = null)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(keepScreenOn, role = Role.Switch) { checked ->
+                            keepScreenOn = checked
+                            libraryPreferences.edit().putBoolean("keepScreenOn", checked).apply()
+                        }.heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text("Keep screen on while reading", Modifier.weight(1f))
-                        Switch(checked = keepScreenOn, onCheckedChange = {
-                            keepScreenOn = it
-                            libraryPreferences.edit().putBoolean("keepScreenOn", it).apply()
-                        })
+                        Switch(checked = keepScreenOn, onCheckedChange = null)
                     }
                     HorizontalDivider()
                     Text("Interface text size", style = MaterialTheme.typography.titleSmall)
@@ -1681,7 +1727,7 @@ private fun BookTile(
         val coverShape = RoundedCornerShape(4.dp)
         androidx.compose.foundation.layout.Box(
             Modifier.fillMaxWidth().aspectRatio(.74f)
-                .shadow(12.dp, coverShape, clip = false)
+                .shadow(6.dp, coverShape, clip = false)
                 .clip(coverShape)
                 .then(if (selected) Modifier.border(2.dp, Color(0xFFFFD36A), coverShape) else Modifier)
                 .background(Color(covers[Math.floorMod(book.id.hashCode(), covers.size)]))
@@ -1702,11 +1748,11 @@ private fun BookTile(
                     maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
             }
             if (recent) Icon(Icons.Rounded.Bookmark, "Last read", tint = Color(0xFFB5F0DB),
-                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(18.dp))
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).background(Color(0xD918211E), RoundedCornerShape(6.dp)).padding(3.dp).size(18.dp))
             if (selected) Icon(Icons.Rounded.CheckCircle, "Selected", tint = Color(0xFFFFD36A),
                 modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(22.dp))
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Color(0xC918211E)).padding(horizontal = 7.dp, vertical = 5.dp)) {
+            if (book.progress > 0f) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Color(0xDB18211E)).padding(horizontal = 7.dp, vertical = 5.dp)) {
                 Text("${(book.progress * 100).toInt()}%", color = Color.White, style = MaterialTheme.typography.labelSmall)
                 LinearProgressIndicator(progress = { book.progress }, color = Color(0xFFE4CD92),
                     trackColor = Color(0xFF55605B), modifier = Modifier.fillMaxWidth().height(2.dp))
@@ -1750,10 +1796,10 @@ private fun BookListRow(book: BookEntity, recent: Boolean, selected: Boolean, on
         }
     }
     ListItem(
-        headlineContent = { Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         supportingContent = { Text(listOf(book.author, book.format, "${(book.progress * 100).toInt()}%").filter { it.isNotBlank() }.joinToString(" · ")) },
         leadingContent = {
-            Box(Modifier.size(width = 48.dp, height = 68.dp).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(width = 48.dp, height = 68.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                 cover?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                     ?: Icon(Icons.Rounded.MenuBook, null)
             }
@@ -1789,4 +1835,12 @@ private fun sameWebOrigin(firstUrl: String, secondUrl: String): Boolean {
         first.userInfo != null || second.userInfo != null || first.host.isNullOrBlank() || second.host.isNullOrBlank()) return false
     fun port(uri: Uri, scheme: String): Int = uri.port.takeIf { it >= 0 } ?: if (scheme == "https") 443 else 80
     return first.host.equals(second.host, ignoreCase = true) && port(first, firstScheme!!) == port(second, secondScheme!!)
+}
+
+@Composable
+private fun DrawerHeading(label: String) {
+    Text(
+        label, Modifier.padding(start = 28.dp, top = 20.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary
+    )
 }

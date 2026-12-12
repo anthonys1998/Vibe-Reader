@@ -14,7 +14,10 @@ import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.contentstream.operator.Operator
 import com.tom_roush.pdfbox.contentstream.operator.color.*
+import com.tom_roush.pdfbox.cos.COSBase
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.rendering.ImageType
@@ -138,7 +141,10 @@ internal class PdfReflowEngine(private val context: Context) {
                             }
                             val multiColumn = mode == "Text" && PdfReflowRules.looksMultiColumn(lines, width)
                             val hasRasterImages = mode == "Text" && !usedOcr && lines.sumOf { it.text.length } >= MIN_TEXT_CHARS && hasRasterImage(page)
-                            val needsImage = mode == "Images" || mode == "Hybrid" || lines.isEmpty() || multiColumn || hasRasterImages
+                            val mixedPositioned = mode == "Positioned" && positionedOverride(positionedOptions, number) == PdfPositionedOverride.Auto &&
+                                lines.any { it.text.isNotBlank() } && !usedOcr && hasSignificantPaintedImage(document, number, width, height)
+                            if (mixedPositioned) lines = mixedPositionedWords(document, number, lines)
+                            val needsImage = mode == "Images" || mode == "Hybrid" || lines.isEmpty() || multiColumn || hasRasterImages || mixedPositioned
                             currentCoroutineContext().ensureActive()
                             val tempImage = if (needsImage) renderPageToTemp(renderer(), number, checkpointDirectory) else null
                             try {
@@ -236,6 +242,33 @@ internal class PdfReflowEngine(private val context: Context) {
         return ocrWords to ocrWords.isNotEmpty()
     }
 
+    // PDF text extraction cannot see text embedded in images. Preserve sizable painted images
+    // in Auto rather than silently dropping them from an otherwise text-bearing page.
+    internal fun hasSignificantPaintedImage(document: PDDocument, number: Int, width: Float, height: Float): Boolean {
+        var found = false
+        val stripper = object : PDFTextStripper() {
+            override fun processOperator(operator: Operator, operands: MutableList<COSBase>) {
+                if (!found && operator.name == "Do") {
+                    val name = operands.firstOrNull() as? COSName
+                    val image = name?.let { resources?.getXObject(it) as? PDImageXObject }
+                    if (image != null) {
+                        val matrix = graphicsState.currentTransformationMatrix
+                        val paintedWidth = matrix.scalingFactorX
+                        val paintedHeight = matrix.scalingFactorY
+                        if (paintedWidth.isFinite() && paintedHeight.isFinite() &&
+                            paintedWidth >= width * 0.12f && paintedHeight >= height * 0.012f &&
+                            paintedWidth * paintedHeight >= width * height * 0.001f) found = true
+                    }
+                }
+                super.processOperator(operator, operands)
+            }
+        }.apply { startPage = number; endPage = number }
+        return try {
+            stripper.writeText(document, java.io.StringWriter())
+            found
+        } catch (_: Exception) { true }
+    }
+
     suspend fun thumbnail(inputSnapshot: File, pageNumber: Int, password: String = ""): Bitmap = withContext(Dispatchers.IO) {
         require(inputSnapshot.isFile && inputSnapshot.length() in 1..MAX_SOURCE_BYTES) { "The PDF snapshot is missing, empty, or too large." }
         PDFBoxResourceLoader.init(context.applicationContext)
@@ -270,13 +303,18 @@ internal class PdfReflowEngine(private val context: Context) {
                             val image = renderPageToTemp(renderer, pageNumber, context.cacheDir)
                             resultImage = image
                             try {
-                                val record = PdfPageRecord(pageNumber, width, height, lines, usedOcr, lines.isEmpty() && override != PdfPositionedOverride.Rebuild)
+                                val mixedPositioned = override == PdfPositionedOverride.Auto && lines.any { it.text.isNotBlank() } &&
+                                    !usedOcr && hasSignificantPaintedImage(document, pageNumber, width, height)
+                                val previewLines = if (mixedPositioned) mixedPositionedWords(document, pageNumber, lines) else lines
+                                val record = PdfPageRecord(pageNumber, width, height, previewLines, usedOcr,
+                                    mixedPositioned || (lines.isEmpty() && override != PdfPositionedOverride.Rebuild))
                                 val diagnostic = when {
+                                    mixedPositioned -> "Page will retain its image with selectable native text"
                                     lines.isNotEmpty() && usedOcr -> "Page will be rebuilt using OCR"
                                     lines.isNotEmpty() -> "Page will be rebuilt from native text"
                                     override == PdfPositionedOverride.KeepImage -> "Page will be kept as an image as requested"
                                     override == PdfPositionedOverride.Rebuild -> "No usable native or OCR text; export will fail for page $pageNumber"
-                                    else -> "No usable native or OCR text; page will be kept as an image"
+                                    else -> "Page will be kept as an image in Auto"
                                 }
                                 PdfPositionedPreview(image, record, diagnostic, extractOutlines(document).map { PdfPositionedChapter(it.title, it.pageNumber) }, document.numberOfPages)
                             } catch (failure: Throwable) { image.delete(); throw failure }
@@ -397,6 +435,36 @@ internal class PdfReflowEngine(private val context: Context) {
         }.apply { setSortByPosition(true); startPage = number; endPage = number }
         stripper.writeText(document, java.io.StringWriter())
         return words
+    }
+
+    private fun mixedPositionedWords(document: PDDocument, number: Int, positioned: List<PdfTextLine>): List<PdfTextLine> {
+        val words = try { extractHybridWords(document, number) } catch (_: Exception) { emptyList() }
+        if (words.isNotEmpty()) return words
+
+        // Preserve a selectable layer if a second extraction unexpectedly fails. Group adjacent
+        // positioned glyphs into words so Hybrid does not insert spaces between every glyph.
+        val result = mutableListOf<PdfTextLine>()
+        var current: PdfTextLine? = null
+        fun flush() { current?.let { result.add(it) }; current = null }
+        for (glyph in positioned) {
+            if (glyph.text.isBlank()) { flush(); continue }
+            if (glyph.text.first().isWhitespace()) flush()
+            val cleanText = glyph.text.trim()
+            val top = glyph.y - glyph.fontSize * 0.8f
+            val previous = current
+            if (previous == null || kotlin.math.abs(previous.y - top) > glyph.fontSize * 0.5f ||
+                glyph.x < previous.x || glyph.x - (previous.x + previous.width) > glyph.fontSize * 0.5f ||
+                previous.text.length + cleanText.length > PdfEpubCheckpointStore.MAX_LINE_CHARS) {
+                flush()
+                current = glyph.copy(text = cleanText, y = top, styles = emptyList(), ocrBlock = null)
+            } else {
+                current = previous.copy(text = previous.text + cleanText,
+                    width = maxOf(previous.width, glyph.x + glyph.width - previous.x))
+            }
+            if (glyph.text.last().isWhitespace()) flush()
+        }
+        flush()
+        return result
     }
 
     internal fun hybridPageHtml(page: PdfPageRecord, number: Int): String {
@@ -708,7 +776,7 @@ internal class PdfReflowEngine(private val context: Context) {
                             writePageAnchor(pageNumber)
                             pageAnchorWritten = true
                             if (record.imageFile != null) {
-                                val imageHtml = if (mode == "Hybrid") hybridPageHtml(record, pageNumber) else if (mode == "Images" || mode == "Positioned") "<img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber\" style=\"display:block;width:100%;height:100%;object-fit:contain;\"/>" else "<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>"
+                                val imageHtml = if (mode == "Hybrid" || (mode == "Positioned" && record.lines.isNotEmpty())) hybridPageHtml(record, pageNumber) else if (mode == "Images" || mode == "Positioned") "<img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber\" style=\"display:block;width:100%;height:100%;object-fit:contain;\"/>" else "<p><img src=\"page-$pageNumber.jpg\" alt=\"PDF page $pageNumber (image fallback)\" style=\"max-width:100%;height:auto;\"/></p>"
                                 zip.write(imageHtml.toByteArray(Charsets.UTF_8))
                             } else {
                                 zip.write("<p>Page $pageNumber could not be reflowed.</p>".toByteArray(Charsets.UTF_8))

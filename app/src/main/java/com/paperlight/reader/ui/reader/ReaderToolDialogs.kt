@@ -39,7 +39,13 @@ internal fun ReaderSearchDialog(
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var submitted by remember { mutableStateOf("") }
+    fun submitSearch() {
+        if (query.isBlank()) return
+        submitted = query.trim()
+        keyboard?.hide()
+    }
     var results by remember { mutableStateOf<List<ReaderSearchHit>?>(null) }
     var error by remember { mutableStateOf(false) }
     LaunchedEffect(submitted) {
@@ -87,15 +93,23 @@ internal fun ReaderSearchDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { submitted = query.trim() }),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { submitSearch() }),
                 )
                 when {
                     error -> Text("Could not search this book.")
-                    submitted.isBlank() -> Unit
+                    submitted.isBlank() || query.trim() != submitted -> Unit
                     results == null -> CircularProgressIndicator(Modifier.size(24.dp))
                     results.orEmpty().isEmpty() -> Text("No matches for “$submitted”.")
                     else -> {
-                        if (results?.size == 200) Text("Showing the first 200 matches.")
+                        val count = results.orEmpty().size
+                        Text(
+                            when (count) {
+                                200 -> "Showing the first 200 matches"
+                                1 -> "1 match"
+                                else -> "$count matches"
+                            },
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary
+                        )
                         LazyColumn(Modifier.heightIn(max = 320.dp)) {
                             items(results.orEmpty()) { hit ->
                                 ListItem(
@@ -109,7 +123,7 @@ internal fun ReaderSearchDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { submitted = query.trim() }, enabled = query.isNotBlank()) { Text("Search") } },
+        confirmButton = { TextButton(onClick = ::submitSearch, enabled = query.isNotBlank()) { Text("Search") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }

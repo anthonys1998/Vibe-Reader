@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -119,6 +120,8 @@ fun EpubReaderScreen(
     var showSearch by remember { mutableStateOf(false) }
     var toolMenu by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var menuHeight by remember(book.id) { mutableIntStateOf(0) }
+    val density = LocalDensity.current
     var barsVisible by remember(book.id) { mutableStateOf(false) }
     var singleTap by remember { mutableStateOf(preferences.getBoolean("singleTapBars", false)) }
     var toolMessage by remember { mutableStateOf<String?>(null) }
@@ -607,7 +610,7 @@ fun EpubReaderScreen(
                         }
                     }
                 }
-                Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().readerEdgeShadow(topBar = false),
+                Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { menuHeight = it.height }.readerEdgeShadow(topBar = false),
                     color = palette.panel, contentColor = foreground) {
                     Column(Modifier.navigationBarsPadding().padding(horizontal = 8.dp)) {
                         if (chapterNavigation != null) {
@@ -633,7 +636,9 @@ fun EpubReaderScreen(
                         }
                         LinearProgressIndicator(progress = { displayProgress }, modifier = Modifier.fillMaxWidth().height(2.dp),
                             color = palette.accent, trackColor = palette.accent.copy(alpha = .2f))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        val availableWidth = with(density) { viewport.width.toDp() } - 16.dp
+                        val compact = availableWidth < 336.dp * density.fontScale
+                        FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (compact) 3 else 6) {
                             ReaderBottomAction(Icons.Rounded.List, "Contents") { showContents = true }
                             ReaderBottomAction(Icons.Rounded.TextFields, "Type") { showAppearance = true }
                             ReaderBottomAction(if (themeMode == 0) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
@@ -649,7 +654,7 @@ fun EpubReaderScreen(
             selection?.takeIf { it.chapter == chapterIndex }?.let { selected ->
                 Surface(
                     modifier = Modifier.align(Alignment.BottomCenter)
-                        .padding(bottom = if (barsVisible) (if (chapterNavigation != null) 187.dp else 139.dp) else 31.dp),
+                        .padding(bottom = if (barsVisible) with(density) { menuHeight.toDp() } + 8.dp else 31.dp),
                     tonalElevation = 5.dp,
                     shape = MaterialTheme.shapes.medium,
                 ) {
@@ -886,7 +891,7 @@ private fun Modifier.readerEdgeShadow(topBar: Boolean): Modifier = drawBehind {
 }
 
 @Composable
-private fun RowScope.ReaderBottomAction(
+private fun FlowRowScope.ReaderBottomAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     enabled: Boolean = true,
@@ -1044,7 +1049,7 @@ private fun ReaderFooter(modifier: Modifier, palette: ReaderPalette, title: Stri
         }
     }
     val label = MaterialTheme.typography.labelSmall
-    Row(modifier.fillMaxWidth().background(palette.panel).height(23.dp).padding(horizontal = 10.dp),
+    Row(modifier.fillMaxWidth().background(palette.panel).heightIn(min = 23.dp).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(listOfNotNull(battery.takeIf { it in 0..100 }?.let { "$it%" },
             DateFormat.getTimeFormat(context).format(java.util.Date(time))).joinToString("  "),

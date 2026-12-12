@@ -30,7 +30,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,18 +66,13 @@ internal fun PdfConversionJobsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("PDF conversions", fontFamily = FontFamily.Serif) },
+                title = { Text("PDF conversions", fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back to library") } },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF302820),
-                    navigationIconContentColor = Color(0xFFFFF4E3),
-                    titleContentColor = Color(0xFFFFF4E3),
-                ),
             )
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            Row(
+            if (jobs.isNotEmpty()) androidx.compose.foundation.layout.FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -93,8 +86,10 @@ internal fun PdfConversionJobsScreen(
                         Icon(Icons.Rounded.PictureAsPdf, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(12.dp))
                         Text("No PDF conversions yet", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(8.dp))
                         Text("Choose Convert PDF to EPUB from the library menu, or convert a PDF book in your library.",
-                            style = MaterialTheme.typography.bodyMedium)
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 }
             } else {
@@ -214,7 +209,7 @@ private fun PdfConversionJobCard(
             job.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             job.warning?.let { Text(it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall) }
             Column(horizontalAlignment = Alignment.End) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDetails) { Text("Details") }
                     if (canResume) TextButton(onClick = { viewModel.resumePdfConversionJob(job.id) }) {
                         Text(if (status == PdfConversionJobState.QUEUED) "Start" else "Resume")
@@ -224,7 +219,7 @@ private fun PdfConversionJobCard(
                     if (canCancel) TextButton(onClick = { viewModel.cancelPdfConversionJob(job.id) }) { Text("Cancel") }
                 }
                 if (completedResultId != null || status in pdfRemovableStatuses) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         completedResultId?.let { resultId -> TextButton(onClick = { onOpenBook(resultId) }) { Text("Open") } }
                         if (status in pdfRemovableStatuses) TextButton(onClick = onRemove) { Text("Remove") }
                     }

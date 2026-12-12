@@ -10,6 +10,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -80,7 +82,7 @@ internal fun PositionedPdfPreviewScreen(
     Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Scaffold(
-                topBar = { TopAppBar(title = { Text("Positioned preview") }, navigationIcon = { TextButton(onClick = onBack) { Text("Back") } }) },
+                topBar = { TopAppBar(title = { Text("Positioned preview") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } }) },
                 bottomBar = {
                     Surface(tonalElevation = 3.dp) {
                         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), horizontalArrangement = Arrangement.End) {
@@ -100,7 +102,7 @@ internal fun PositionedPdfPreviewScreen(
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
                     val total = result?.totalPages ?: 0
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("Pages", "Preview", "Chapters").forEach { name ->
                             FilterChip(selected = section == name, onClick = { section = name }, label = { Text(name) })
                         }
@@ -138,9 +140,9 @@ internal fun PositionedPdfPreviewScreen(
                             else { page = target; editError = null }
                         }) { Text("Go") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = original, onClick = { original = true }, label = { Text("Original") })
-                        FilterChip(selected = !original, onClick = { original = false }, label = { Text("Rebuilt") })
+                        FilterChip(selected = !original, onClick = { original = false }, label = { Text("EPUB preview") })
                     }
                     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -151,7 +153,7 @@ internal fun PositionedPdfPreviewScreen(
                                 val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, preview.imageFile) {
                                     value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(preview.imageFile.absolutePath)?.asImageBitmap() }
                                 }
-                                if (bitmap != null) Image(bitmap!!, contentDescription = "${if (original) "Original" else "Image fallback"} page $page", modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp))
+                                if (bitmap != null) Image(bitmap!!, contentDescription = "${if (original) "Original" else if (preview.page.lines.isNotEmpty()) "Preserved graphics" else "Image fallback"} page $page", modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp))
                                 else Text("Loading page image…", style = MaterialTheme.typography.bodySmall)
                             } else if (effective == PdfPositionedOverride.Rebuild && preview.page.lines.isEmpty()) {
                                 Text("No text could be rebuilt for this page. Conversion will fail unless you choose Keep image.", color = MaterialTheme.colorScheme.error)
@@ -169,7 +171,10 @@ internal fun PositionedPdfPreviewScreen(
                                 } }, update = { it.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null) }, onRelease = { it.destroy() }, modifier = Modifier.fillMaxWidth().height(520.dp))
                             }
                             Text(preview.diagnostic, style = MaterialTheme.typography.bodyMedium)
-                            if (!original && preview.page.imageFallback) Text("This page will remain an image.", style = MaterialTheme.typography.bodySmall)
+                            if (!original && preview.page.imageFallback) Text(
+                                if (preview.page.lines.isNotEmpty()) "Source graphics will be preserved with selectable original text." else "This page will remain an image.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                     HorizontalDivider()
@@ -180,7 +185,7 @@ internal fun PositionedPdfPreviewScreen(
                         OutlinedTextField(through, { through = it }, Modifier.weight(1f), label = { Text("Through page") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                     }
                     Column {
-                        Text("Auto rebuilds each page using native text or OCR, keeping the image if rebuilding fails. Rebuild reports an error if no text is found.", style = MaterialTheme.typography.bodySmall)
+                        Text("Auto preserves source graphics with selectable original text on mixed pages, or rebuilds using native text or OCR. It keeps the image if rebuilding fails. Rebuild reports an error if no text is found.", style = MaterialTheme.typography.bodySmall)
                         listOf(PdfPositionedOverride.Auto to "Auto", PdfPositionedOverride.Rebuild to "Rebuild", PdfPositionedOverride.KeepImage to "Keep image").forEach { (mode, label) ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(selected = rangeMode == mode, onClick = { rangeMode = mode })

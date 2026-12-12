@@ -55,19 +55,28 @@ private class ReadingSession(private val bookId: String, private val store: Read
 internal fun ReadingStatisticsDialog(books: List<BookEntity>, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val store = remember { ReadingStatisticsStore(context) }
-    val readingTimes = remember { books.map { it to store.forBook(it.id) }.filter { it.second > 0L }.sortedByDescending { it.second } }
+    val readingTimes = remember(books) { books.map { it to store.forBook(it.id) }.filter { it.second > 0L }.sortedByDescending { it.second } }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Reading statistics") },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.heightIn(max = 420.dp)) {
-                item { Text("Today  ${readingDuration(store.today())}", style = MaterialTheme.typography.titleMedium) }
-                item { Text("All time  ${readingDuration(store.total())}", style = MaterialTheme.typography.titleMedium) }
+                item { ReadingTimeRow("Today", store.today()) }
+                item { ReadingTimeRow("All time", store.total()) }
+                item { HorizontalDivider() }
                 item { Text("${books.count { it.progress >= .999f }} finished · ${books.count { it.progress > 0f && it.progress < .999f }} in progress") }
                 items(readingTimes, key = { it.first.id }) { (book, time) ->
-                    ListItem(headlineContent = { Text(book.title) }, supportingContent = { Text(readingDuration(time)) })
+                    ReadingTimeRow(book.title, time)
                 }
                 if (readingTimes.isEmpty()) item { Text("Reading time is recorded while a book is open and the app is active.") }
             }
         }, confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } })
+}
+
+@Composable
+private fun ReadingTimeRow(label: String, time: Long) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, Modifier.weight(1f), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        Text(readingDuration(time), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+    }
 }
 
 private fun readingDuration(milliseconds: Long): String {

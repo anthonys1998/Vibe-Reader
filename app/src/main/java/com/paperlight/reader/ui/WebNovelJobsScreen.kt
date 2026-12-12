@@ -27,7 +27,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,18 +51,13 @@ internal fun WebNovelJobsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Website conversions", fontFamily = FontFamily.Serif) },
+                title = { Text("Website conversions", fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back to library") } },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF302820),
-                    navigationIconContentColor = Color(0xFFFFF4E3),
-                    titleContentColor = Color(0xFFFFF4E3),
-                ),
             )
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            if (jobs.isNotEmpty()) androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("${jobs.size} total", style = MaterialTheme.typography.labelLarge)
                 Text("${jobs.count { it.status == WebNovelJobState.QUEUED }} queued", style = MaterialTheme.typography.labelLarge)
@@ -77,8 +70,10 @@ internal fun WebNovelJobsScreen(
                         Icon(Icons.Rounded.Link, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(12.dp))
                         Text("No website conversions yet", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(8.dp))
                         Text("Create an EPUB from a website to see its progress here.",
-                            style = MaterialTheme.typography.bodyMedium)
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 }
             } else {
@@ -172,7 +167,7 @@ private fun ConversionJobCard(
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             Column(horizontalAlignment = Alignment.End) {
-                Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     if (invalidManifest) {
                         TextButton(onClick = onResetManifest) { Text("Reset chapter list") }
                     } else if (resumable) {
