@@ -43,7 +43,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.coroutines.resume
 
-private const val WTR_LAB_URL = "https://wtr-lab.com/en/novel-finder"
+private const val WTR_LAB_URL = "https://wtr-lab.com/en/library"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -176,9 +176,10 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                     val epubFile = File(context.cacheDir, "$sessionId-${UUID.randomUUID()}.epub")
                     val built = withContext(Dispatchers.IO) { runCatching { writeWtrEpub(epubFile, found.title, paragraphs) }.isSuccess }
                     if (built && requestId == attempt && navigationError == null && pendingUrl == url && currentUrl == url && webView.url == url) {
-                        chapter = found
                         book = BookEntity("$sessionId-${Uri.parse(url).pathSegments[2]}-${found.order}-${UUID.randomUUID()}", found.title, fileName = epubFile.name, localPath = epubFile.absolutePath,
+                            progress = if (found.order < (chapter?.order ?: 0)) 1f else 0f,
                             format = "EPUB", importedAt = System.currentTimeMillis())
+                        chapter = found
                         pendingUrl = null
                     } else {
                         epubFile.delete()
@@ -286,6 +287,11 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
         if (book != null && chapter != null) {
             val activeBook = book!!
             val activeChapter = chapter!!
+            fun canTurn(direction: Int) = pendingUrl == null && book?.id == activeBook.id &&
+                activeChapter.order + direction in 1..activeChapter.count
+            fun turn(direction: Int) {
+                if (canTurn(direction)) navigateTo(adjacentWtrUrl(activeChapter.url, activeChapter.order + direction))
+            }
             Surface(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
                     key(activeBook.id) {
@@ -297,14 +303,15 @@ internal fun WtrLabBrowserScreen(onClose: () -> Unit) {
                                 File(context.filesDir, "epub").listFiles()?.filter { it.name.startsWith("$sessionId-") && it.name != activeBook.id }?.forEach { it.deleteRecursively() }
                                 }
                             },
+                            onChapterBoundary = ::turn,
                             chapterNavigation = {
                                 TextButton(colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current), modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Previous chapter" },
-                                    onClick = { navigateTo(adjacentWtrUrl(activeChapter.url, activeChapter.order - 1)) },
-                                    enabled = activeChapter.order > 1 && pendingUrl == null) { Text("Previous") }
+                                    onClick = { turn(-1) },
+                                    enabled = canTurn(-1)) { Text("Previous") }
                                 TextButton(colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current), modifier = Modifier.heightIn(min = 48.dp), onClick = returnToWebsite) { Text("Website") }
                                 TextButton(colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current), modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Next chapter" },
-                                    onClick = { navigateTo(adjacentWtrUrl(activeChapter.url, activeChapter.order + 1)) },
-                                    enabled = activeChapter.order < activeChapter.count && pendingUrl == null) { Text("Next") }
+                                    onClick = { turn(1) },
+                                    enabled = canTurn(1)) { Text("Next") }
                             },
                         )
                     }

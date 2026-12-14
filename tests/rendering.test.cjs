@@ -11,6 +11,10 @@ for(const [k,v] of Object.entries({fontScale:1,scrollMode:false,widthPx:360,heig
  await page.evaluate(()=>{window.reports=[];window.Paperlight={onPage:(...x)=>reports.push(x),onReaderTap(){},onChapterTurn(){},onSelection(){}};});
  await page.evaluate(script);
  await page.waitForTimeout(200);
+ assert.deepEqual(await page.evaluate(()=>{
+   const style=getComputedStyle(document.getElementById('paperlight-content'));
+   return [style.marginTop,style.marginLeft,style.marginBottom];
+ }),['56px','24px','24px']);
  const cdp=await page.context().newCDPSession(page);
  async function touch(type,x){await cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'||type==='touchCancel'?[]:[{x,y:370}]});}
  await touch('touchStart',300);await touch('touchMove',120);

@@ -94,10 +94,12 @@ fun EpubReaderScreen(
     onProgress: (Float) -> Unit,
     onReaderError: (() -> Unit)? = null,
     onReaderReady: (() -> Unit)? = null,
+    onChapterBoundary: ((Int) -> Unit)? = null,
     chapterNavigation: (@Composable RowScope.() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val mainView = LocalView.current
+    val latestBoundary by rememberUpdatedState(onChapterBoundary)
     val latestProgress by rememberUpdatedState(onProgress)
     val latestReaderError by rememberUpdatedState(onReaderError)
     val latestReaderReady by rememberUpdatedState(onReaderReady)
@@ -473,7 +475,10 @@ fun EpubReaderScreen(
                                     mainView.post {
                                         if (sourceChapter != chapterIndex || chapterSnapshot != null || chapterSnapshotPending || direction !in listOf(-1, 1)) return@post
                                         val target = chapterIndex + direction
-                                        if (target !in publication.chapters.indices) return@post
+                                        if (target !in publication.chapters.indices) {
+                                            latestBoundary?.invoke(direction)
+                                            return@post
+                                        }
                                         val view = webView
                                         val animatorScale = runCatching {
                                             android.provider.Settings.Global.getFloat(context.contentResolver,
@@ -534,7 +539,8 @@ fun EpubReaderScreen(
                                     val fraction = if (isRestoringPosition) initialChapterFraction else 0f
                                     sentFont = null
                                     val loadingChapter = chapterIndex
-                                    view.evaluateJavascript("window.paperlightInitialAppearance = ${appearance.json()};" + buildReaderScript(
+                                    view.evaluateJavascript("window.paperlightInitialAppearance = ${appearance.json()};" +
+                                        "window.paperlightExternalChapters = ${latestBoundary != null};" + buildReaderScript(
                                         themeMode, appearance.size, fraction, scrollMode, loadingChapter,
                                         view.width, view.height, flip && !eInkMode, reduceMotion, eInkMode,
                                         lastChapterIndex = publication.chapters.lastIndex,
@@ -1265,11 +1271,14 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    return [(fullCanvas&&document.documentElement?.clientWidth)||window.innerWidth||Math.round($widthPx/ratio),
      window.innerHeight>48?window.innerHeight:Math.round($heightPx/ratio)];
  }
+ function textTopInset(margin,height){
+   return fullCanvas?0:Math.min(margin+32,Math.floor(height/3));
+ }
  function configureMode(){
    const [width,height]=viewportSize();
    layoutWidth=width; layoutHeight=height;
    const margin=fullCanvas?0:Math.min(type.margins,Math.floor(Math.min(width,height)/4));
-   const topInset=fullCanvas?0:Math.min(margin+16,Math.floor(height/3));
+   const topInset=textTopInset(margin,height);
    const contentWidth=Math.max(1,width-2*margin);
    const contentHeight=Math.max(1,height-topInset-margin);
    const family=type.font==='custom'?(customFontReady?'PaperlightCustom, serif':'serif'):type.font;
@@ -1580,12 +1589,10 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    const atEdge=scrolling
      ? (direction>0?position()>=maxOffset()-1:position()<=1)
      : (nextPage<0||nextPage>=total());
-   if(atEdge&&($chapterIndex+direction<0||$chapterIndex+direction>$lastChapterIndex)){
-     resetDrag();
-     return;
-   }
    if(atEdge){
      resetDrag();
+     const target=$chapterIndex+direction;
+     if(!window.paperlightExternalChapters&&(target<0||target>$lastChapterIndex)) return;
      Paperlight.onChapterTurn($chapterIndex,direction);
      return;
    }
@@ -1867,20 +1874,29 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    if(restoreSlide) moveTo(currentPage*step(),'instant');
  }
  let touchStart;
+ function edgeSwipe(start,dx,dy){
+   return Math.abs(dy)>Math.abs(dx)*1.4&&(dy<0?start.atBottom:start.atTop);
+ }
  let previousTap;
  window.addEventListener('touchstart',event=>{
    const touch=event.touches.length===1?event.touches[0]:null;
-   touchStart=touch?{x:touch.clientX,y:touch.clientY,time:performance.now()}:null;
+   touchStart=touch?{x:touch.clientX,y:touch.clientY,time:performance.now(),
+     atTop:position()<=1,atBottom:position()>=maxOffset()-1}:null;
  },{passive:true});
  window.addEventListener('touchcancel',()=>{touchStart=null;previousTap=null;resetDrag();report();},{passive:true});
  window.addEventListener('touchmove',event=>{
-   if(!touchStart||scrolling||turning||event.touches.length!==1||window.getSelection()?.toString()){
+   if(!touchStart||turning||event.touches.length!==1||window.getSelection()?.toString()){
      resetDrag();
      return;
    }
    const touch=event.touches[0];
    const dx=touch.clientX-touchStart.x;
    const dy=touch.clientY-touchStart.y;
+   if(scrolling){
+     // Reserve outward drags only when the gesture began at a chapter edge.
+     if(event.cancelable&&edgeSwipe(touchStart,dx,dy)) event.preventDefault();
+     return;
+   }
    if(Math.abs(dx)<18||Math.abs(dx)<Math.abs(dy)*1.4){resetDrag();return;}
    const direction=dx<0?1:-1;
    if((page()===0&&direction<0&&$chapterIndex===0)||
@@ -1909,9 +1925,11 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    const touch=event.changedTouches[0];
    const dx=touch.clientX-start.x;
    const dy=touch.clientY-start.y;
-   if(!scrolling&&Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.4){
+   const horizontal=Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.4;
+   const vertical=scrolling&&Math.abs(dy)>45&&edgeSwipe(start,dx,dy);
+   if(vertical||(horizontal&&(!scrolling||(dx<0?start.atBottom:start.atTop)))){
      previousTap=null;
-     window.paperlightMove(dx<0?1:-1);
+     window.paperlightMove((vertical?dy:dx)<0?1:-1);
      return;
    }
    resetDrag();
@@ -1942,7 +1960,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  function readingAnchor(){
    if(!document.caretRangeFromPoint) return null;
    const margin=Math.min(type.margins,Math.floor(Math.min(layoutWidth,layoutHeight)/4));
-   const topInset=Math.min(margin+16,Math.floor(layoutHeight/3));
+   const topInset=textTopInset(margin,layoutHeight);
    for(const y of [topInset+6,topInset+22,topInset+40]){
      const caret=document.caretRangeFromPoint(margin+8,y);
      const node=caret?.startContainer;

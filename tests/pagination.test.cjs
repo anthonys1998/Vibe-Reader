@@ -138,6 +138,19 @@ function reader({flip=true, overflow=1452, initialFraction=0, chapterIndex=4, la
       assert.equal(destination.reports.at(-1)[2],.5);
     }
   }
+  // Live chapters are separate single-chapter EPUBs.
+  for(const scrolling of [false,true]){
+    const live=reader({chapterIndex:0,lastChapterIndex:0,scrolling});
+    live.window.paperlightExternalChapters=true;
+    const swipe=(time,d)=>live.gesture({time,drag:true,...(scrolling?{dy:d}:{dx:d})});
+    swipe(100,90);
+    live.window.paperlightRestore(.5);
+    swipe(500,-90);
+    assert.deepEqual(live.turns,[[0,-1]]);
+    live.window.paperlightRestore(1);
+    swipe(900,-90);
+    assert.deepEqual(live.turns,[[0,-1],[0,1]]);
+  }
   const bookEnd=reader({initialFraction:1,chapterIndex:8});
   await bookEnd.window.paperlightMove(1);
   assert.deepEqual(bookEnd.timeline,[]);
