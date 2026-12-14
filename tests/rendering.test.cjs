@@ -44,6 +44,42 @@ for(const [k,v] of Object.entries({fontScale:1,scrollMode:false,widthPx:360,heig
  await page.evaluate(()=>paperlightTheme('dark'));
  assert.equal(await page.evaluate(()=>getComputedStyle(document.getElementById('paperlight-viewport')).backgroundColor),'rgb(29, 32, 31)');
  assert.deepEqual(errors,[]);
+ const style={size:1,lineHeight:1.65,margins:20,font:'serif',alignment:'justify',texture:'none',
+   bold:true,italic:true,hyphens:true,shadow:true,trim:true,wordSpacing:10,indent:20,top:78,bottom:41,spread:true};
+ await page.evaluate(style=>{
+   document.getElementById('paperlight-content').insertAdjacentHTML('beforeend','<p id="blank"><br></p><p id="last">Last line<br></p>');
+   paperlightSetAppearance(style);
+   paperlightTheme('reader',{bg:'#231914',fg:'#F1C18E',link:'#C09070'});
+ },style);
+ assert.deepEqual(await page.evaluate(()=>{
+   const p=getComputedStyle(document.querySelector('p')), c=getComputedStyle(document.getElementById('paperlight-content'));
+   return [p.fontWeight,p.fontStyle,p.textAlign,p.textIndent,p.wordSpacing,p.hyphens,p.textShadow!=='none',
+     p.color,c.marginTop,c.marginBottom,c.columnCount,getComputedStyle(document.querySelector('#blank')).display,
+     getComputedStyle(document.querySelector('#last')).display];
+ }),['700','italic','justify','32px','1.6px','auto',true,'rgb(241, 193, 142)','78px','41px','1','none','block']);
+ await page.setViewportSize({width:800,height:400});await page.waitForTimeout(200);
+ assert.equal(await page.evaluate(()=>getComputedStyle(document.getElementById('paperlight-content')).columnCount),'2');
+ await page.evaluate(()=>paperlightRestore(1));
+ assert.equal(await page.evaluate(()=>{
+   const rect=document.querySelector('#last').getBoundingClientRect();
+   return rect.left>=0&&rect.right<=801&&rect.top>=0&&rect.bottom<=400;
+ }),true,'the final line must be visible on the last spread');
+ await page.evaluate(()=>{
+   window.paperlightControls={zones:true,edge:true,duration:0};
+   window.zoneHits=[];window.lightChanges=[];
+   Paperlight.onZone=(chapter,index)=>zoneHits.push(index);
+   Paperlight.onBrightness=(chapter,delta,done)=>lightChanges.push([delta,done]);
+ });
+ for(const y of [80,200,320])for(const x of [100,400,700])await page.touchscreen.tap(x,y);
+ assert.deepEqual(await page.evaluate(()=>zoneHits),[0,1,2,3,4,5,6,7,8]);
+ await touch('touchStart',22);
+ await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:22,y:250}]});
+ await touch('touchEnd');
+ assert.deepEqual(await page.evaluate(()=>lightChanges),[[39,false],[0,true]]);
+ await page.evaluate(()=>paperlightSetScroll(true));
+ assert.equal(await page.evaluate(()=>getComputedStyle(document.getElementById('paperlight-content')).columnCount),'auto');
+ await page.evaluate(()=>{delete window.paperlightControls;});
+ await page.setViewportSize({width:360,height:720});
  // Fixed-layout image-only pages fill the viewport without stretching, margins, or texture.
  const image='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="800"><rect width="400" height="800" fill="red"/></svg>');
  async function imagePage(fixed,src=image){
@@ -110,5 +146,44 @@ for(const [k,v] of Object.entries({fontScale:1,scrollMode:false,widthPx:360,heig
  const positionedAfter=await positionedGeometry();
  assert.ok(positionedAfter.size[1]<=360&&Math.abs(positionedAfter.relative[0]-.1)<.002&&Math.abs(positionedAfter.relative[1]-.2)<.002);
  assert.deepEqual(errors,[]);
+ // A single large illustrated spine should never measure the entire book during a turn.
+ await page.goto('about:blank');
+ await page.setViewportSize({width:360,height:720});
+ await page.setContent('<meta name="viewport" content="width=device-width,initial-scale=1">'+
+    Array.from({length:2400},(_,i)=>'<p>Entry '+i+' in the sketchbook. Shapes, edges and light.</p>'+
+      (i%6===0?'<img src="'+image+'" width="120" height="100">':'')).join(''));
+ await page.evaluate(()=>{
+   window.Paperlight={onPage(){},onReaderTap(){},onChapterTurn(){},onSelection(){},onZone(c,i){window.zone=i}};
+ });
+ await page.evaluate(script);
+ await page.evaluate(()=>paperlightRestore(.5));
+ await page.waitForTimeout(300);
+ await page.evaluate(()=>{
+   window.reads=0;
+   const select=Range.prototype.selectNodeContents;
+   Range.prototype.selectNodeContents=function(node){reads++;return select.call(this,node)};
+ });
+ await touch('touchStart',300);await touch('touchMove',140);await page.waitForTimeout(120);
+ const sheet=await page.evaluate(()=>{
+   const s=document.querySelector('[data-paperlight-sheet]');
+   return {reads,words:s?.querySelectorAll('span').length,images:s?.querySelectorAll('img').length};
+ });
+ assert.ok(sheet.reads>0&&sheet.reads<200,JSON.stringify(sheet));
+ assert.ok(sheet.words>0&&sheet.images>0,JSON.stringify(sheet));
+ await touch('touchCancel');
+ await touch('touchStart',180);
+ await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:180,y:140}]});
+ await touch('touchEnd');
+ assert.equal(await page.evaluate(()=>window.zone),9);
+ await page.evaluate(()=>{paperlightSetScroll(true);paperlightRestore(0);paperlightAuto('smooth',4)});
+ await page.waitForTimeout(500);
+ const elapsed=await page.evaluate(()=>document.getElementById('paperlight-viewport').scrollTop);
+ assert.ok(elapsed>0);
+ await page.touchscreen.tap(180,320);
+ const stopped=await page.evaluate(()=>document.getElementById('paperlight-viewport').scrollTop);
+ await page.waitForTimeout(200);
+ assert.equal(await page.evaluate(()=>document.getElementById('paperlight-viewport').scrollTop),stopped);
+ assert.deepEqual(errors,[]);
+ console.log('Large section curl',sheet);
  await browser.close();console.log('PASS: Chromium reader interactions and fixed-layout image pages.');
 })().catch(e=>{console.error(e);process.exit(1)});

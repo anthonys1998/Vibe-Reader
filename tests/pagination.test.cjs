@@ -248,7 +248,8 @@ function reader({flip=true, overflow=1452, initialFraction=0, chapterIndex=4, la
     chapterText:[[Array.from({length:500},(_,i)=>'word'+i).join(' '),0]]});
   large.events.touchstart({touches:[{clientX:300,clientY:50}]});
   large.events.touchmove({touches:[{clientX:180,clientY:50}]});
-  assert.match(large.viewport.style['clip-path'],/polygon/,'large MOBI-like sections must retain a curl');
+  assert.equal(large.viewport.style['clip-path'],undefined,'the full document must stay stationary');
+  assert.match(large.elements.find(x=>x.dataset.paperlightSheet==='front').style['clip-path'],/polygon/,'large MOBI-like sections must retain a curl');
   assert.ok(large.elements.some(x=>x.dataset.paperlightSheet==='visible'),'large curl uses a visible-page sheet');
   const paintedRuns=large.elements.filter(x=>x.style.left!==undefined && x.textContent);
   assert.ok(paintedRuns.length>0 && paintedRuns.length<200,'the sheet paints only the visible text runs');

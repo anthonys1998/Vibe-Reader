@@ -54,10 +54,12 @@ internal class ReaderSpeech(context: Context) {
         })
     }
 
-    fun play(text: String, language: String) {
+    fun play(text: String, language: String, rate: Int = 100, pitch: Int = 100) {
         if (released || text.isBlank()) return
         stop()
         error = null
+        engine.setSpeechRate(rate.coerceIn(50, 250) / 100f)
+        engine.setPitch(pitch.coerceIn(50, 180) / 100f)
         playOnDevice(text, language)
     }
 

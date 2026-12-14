@@ -106,6 +106,7 @@ fun EpubReaderScreen(
     var readerReady by remember(book.id) { mutableStateOf(false) }
     var readerReadyPending by remember(book.id) { mutableStateOf(false) }
     val preferences = remember { context.getSharedPreferences("reader", 0) }
+    val controls = remember { ReaderControls(preferences) }
     val baseReduceMotion = remember { context.getSharedPreferences("accessibility", 0).getBoolean("reduceMotion", false) }
     var eInkMode by remember { mutableStateOf(preferences.getBoolean("eInkMode", false)) }
     val reduceMotion = baseReduceMotion || eInkMode
@@ -146,7 +147,7 @@ fun EpubReaderScreen(
     LaunchedEffect(snapshotReady, chapterSnapshot) {
         if (snapshotReady && chapterSnapshot != null) {
             if (reduceMotion) snapshotProgress.snapTo(1f)
-            else snapshotProgress.animateTo(1f, androidx.compose.animation.core.tween(180))
+            else snapshotProgress.animateTo(1f, androidx.compose.animation.core.tween(controls.duration * 9 / 11))
             chapterSnapshot = null
             snapshotReady = false
             snapshotProgress.snapTo(0f)
@@ -167,17 +168,18 @@ fun EpubReaderScreen(
     var atChapterEnd by remember(book.id) { mutableStateOf(false) }
     var initialChapterFraction by remember(book.id) { mutableFloatStateOf(0f) }
     var isRestoringPosition by remember(book.id) { mutableStateOf(true) }
-    var themeMode by remember { mutableIntStateOf(preferences.getInt("lightDarkPalette", if (preferences.getInt("palette", 0) == 2) 1 else 0).coerceIn(0, 1)) }
+    var themeMode by remember { mutableIntStateOf(preferences.getInt("pageTheme",
+        preferences.getInt("lightDarkPalette", if (preferences.getInt("palette", 0) == 2) 1 else 0)).coerceIn(0, customTheme)) }
     var showContents by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
-    var appearance by remember {
-        mutableStateOf(ReadingAppearance(
-            preferences.getFloat("textSize", 1f), preferences.getFloat("lineHeight", 1.65f),
-            preferences.getInt("margins", 24), preferences.getString("font", "serif") ?: "serif",
-            preferences.getString("alignment", "original") ?: "original",
-            preferences.getString("texture", "none") ?: "none",
-            preferences.getFloat("letterSpacing", 0f), preferences.getFloat("paragraphSpacing", 1f),
-        ))
+    var appearance by remember { mutableStateOf(preferences.readAppearance()) }
+    val chosenPalette = appearance.palette(themeMode)
+    val palette = if (eInkMode) eInkPalette else chosenPalette
+    fun toggleTheme() {
+        if (!eInkMode) themeMode = preferences.getInt(if (chosenPalette.dark) "dayStyle" else "nightStyle",
+            if (chosenPalette.dark) 0 else 1).coerceIn(0, customTheme).let { target ->
+            if (appearance.palette(target).dark != chosenPalette.dark) target else if (chosenPalette.dark) 0 else 1
+        }
     }
     var customFont by remember { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
@@ -195,7 +197,9 @@ fun EpubReaderScreen(
         customFont = withContext(Dispatchers.IO) { runCatching { fontData(customFontFile(context)) }.getOrNull() }
     }
     LaunchedEffect(appearance, themeMode) {
-        preferences.edit().putInt("lightDarkPalette", themeMode).putFloat("textSize", appearance.size)
+        preferences.edit().putInt("pageTheme", themeMode).putString("pageStyle", appearance.json().toString())
+            .putInt(if (chosenPalette.dark) "nightStyle" else "dayStyle", themeMode)
+            .putInt("lightDarkPalette", if (chosenPalette.dark) 1 else 0).putFloat("textSize", appearance.size)
             .putFloat("lineHeight", appearance.lineHeight).putInt("margins", appearance.margins)
             .putFloat("letterSpacing", appearance.letterSpacing).putFloat("paragraphSpacing", appearance.paragraphSpacing).putString("font", appearance.font).putString("alignment", appearance.alignment).putString("texture", appearance.texture).apply()
     }
@@ -247,14 +251,17 @@ fun EpubReaderScreen(
         publication.chapters.mapIndexed { index, entry -> titles[index] ?: entry.title }
     }
     val chapter = publication.chapters[chapterIndex]
-    ReaderImmersiveMode(dark = themeMode == 1 && !eInkMode)
-    val palette = if (eInkMode) eInkPalette else readerPalettes[themeMode]
+    ReaderImmersiveMode(dark = palette.dark, fullscreen = controls.fullscreen)
+    ReaderWindow(controls, reportedChapter == chapterIndex && !settingsOpen && !showAppearance && !toolMenu) {
+        webView?.evaluateJavascript("window.paperlightStopAuto?.()", null)
+        viewNext(webView, it)
+    }
     val background = palette.paper
     SideEffect {
         val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
             .filterIsInstance<Activity>().firstOrNull()
         activity?.window?.let { window ->
-            WindowCompat.getInsetsController(window, mainView).isAppearanceLightStatusBars = themeMode == 0 || eInkMode
+            WindowCompat.getInsetsController(window, mainView).isAppearanceLightStatusBars = !palette.dark
         }
     }
     val foreground = palette.ink
@@ -314,7 +321,7 @@ fun EpubReaderScreen(
             val text = runCatching { JSONTokener(result ?: "null").nextValue() as? String }.getOrNull()
             if (chapterIndex == sourceChapter) {
                 if (text.isNullOrBlank()) toolMessage = "No readable text at this position."
-                else speech.play(text, publication.language)
+                else speech.play(text, publication.language, controls.rate, controls.pitch)
             }
         }
     }
@@ -344,12 +351,12 @@ fun EpubReaderScreen(
             view.evaluateJavascript("window.paperlightSetAppearance?.($settings)", null)
         }
     }
-    LaunchedEffect(themeMode, webView, reportedChapter, chapterIndex) {
+    LaunchedEffect(chosenPalette, themeMode, webView, reportedChapter, chapterIndex) {
         if (reportedChapter == chapterIndex) {
-            val theme = listOf("white", "dark")[themeMode]
-            webView?.evaluateJavascript("window.paperlightTheme?.('$theme')", null)
+            webView?.evaluateJavascript("window.paperlightTheme?.('${if (themeMode == 0) "white" else "reader"}',${chosenPalette.webColors()})", null)
         }
     }
+    val kindle = book.format == "MOBI" || book.format == "AZW3"
     val chapterHtmlCache = remember(publication) { java.util.concurrent.ConcurrentHashMap<Int, String>() }
     LaunchedEffect(publication, chapterIndex) {
         withContext(Dispatchers.IO) {
@@ -360,7 +367,7 @@ fun EpubReaderScreen(
             chapterHtmlCache.keys.filter { it !in nearby }.forEach { chapterHtmlCache.remove(it) }
             for (index in nearby) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                runCatching { chapterHtmlCache.computeIfAbsent(index) { chapterHtml(publication.chapters[it]) } }
+                runCatching { chapterHtmlCache.computeIfAbsent(index) { chapterHtml(publication.chapters[it], kindle) } }
             }
         }
     }
@@ -369,7 +376,7 @@ fun EpubReaderScreen(
         if (viewport.width <= 0 || viewport.height <= 0 || loadedChapterIndex == chapterIndex)
             return@LaunchedEffect
         val requestedChapter = chapterIndex
-        val html = withContext(Dispatchers.IO) { runCatching { chapterHtmlCache.computeIfAbsent(requestedChapter) { chapterHtml(chapter) } } }.getOrElse {
+        val html = withContext(Dispatchers.IO) { runCatching { chapterHtmlCache.computeIfAbsent(requestedChapter) { chapterHtml(chapter, kindle) } } }.getOrElse {
             chapterSnapshot = null
             toolMessage = it.message ?: "Could not load this section."
             latestReaderError?.invoke()
@@ -384,9 +391,52 @@ fun EpubReaderScreen(
         selection = null
     }
 
-    ReaderTheme(palette, dark = themeMode == 1 && !eInkMode) {
+    val zoneAction by rememberUpdatedState<(Int) -> Unit> { index ->
+        val action = when (index) {
+            9 -> controls.swipeUp
+            10 -> controls.swipeDown
+            else -> controls.actions.getOrNull(index)
+        }
+        when (action) {
+            ReaderAction.Previous -> viewNext(webView, -1)
+            ReaderAction.Next -> viewNext(webView, 1)
+            ReaderAction.Menu -> barsVisible = !barsVisible
+            ReaderAction.Larger -> appearance = appearance.copy(size = (appearance.size + .05f).coerceAtMost(2.4f))
+            ReaderAction.Smaller -> appearance = appearance.copy(size = (appearance.size - .05f).coerceAtLeast(.6f))
+            ReaderAction.Theme -> toggleTheme()
+            ReaderAction.Contents -> showContents = true
+            ReaderAction.Search -> showSearch = true
+            ReaderAction.Notes -> showNotes = true
+            ReaderAction.Listen -> readChapter()
+            ReaderAction.Type -> showAppearance = true
+            ReaderAction.Settings -> settingsOpen = true
+            ReaderAction.Bookmark -> {
+                val mark = ReaderBookmark(chapterIndex, fraction)
+                val remove = mark in bookmarks
+                bookmarks = if (remove) bookmarks - mark else bookmarks + mark
+                bookmarkStore.write(book.id, bookmarks)
+                android.widget.Toast.makeText(context, if (remove) "Bookmark removed" else "Bookmark added",
+                    android.widget.Toast.LENGTH_SHORT).show()
+            }
+            else -> Unit
+        }
+    }
+    DisposableEffect(lifecycle, webView) {
+        val view = webView
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) view?.evaluateJavascript("window.paperlightStopAuto?.()", null)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    fun interactionScript() = "window.paperlightControls={zones:${controls.zones},edge:${controls.edge},duration:${controls.duration}};"
+    LaunchedEffect(controls.edge, controls.zones, controls.duration, webView, reportedChapter) {
+        webView?.evaluateJavascript(interactionScript(), null)
+    }
+    val showFooter = controls.footer && (controls.clock || controls.battery || controls.chapter || controls.page || controls.progress)
+    ReaderTheme(palette, dark = palette.dark) {
         Box(Modifier.fillMaxSize().background(background)) {
-            Box(Modifier.matchParentSize().padding(bottom = 23.dp)
+            Box(Modifier.matchParentSize().padding(bottom = if (showFooter) 23.dp else 0.dp)
                 .onSizeChanged { viewport = it }) {
                 AndroidView(
                     modifier = Modifier.matchParentSize(),
@@ -413,6 +463,24 @@ fun EpubReaderScreen(
                                                 it.id == id && it.chapter == sourceChapter && it.note.isNotBlank()
                                             }
                                         }
+                                    }
+                                }
+
+                                @JavascriptInterface fun onZone(sourceChapter: Int, index: Int) {
+                                    mainView.post {
+                                        if (sourceChapter == chapterIndex && (controls.zones || index in 9..10) && webView?.isAttachedToWindow == true)
+                                            zoneAction(index)
+                                    }
+                                }
+
+                                @JavascriptInterface fun onBrightness(sourceChapter: Int, change: Int, finished: Boolean) {
+                                    mainView.post {
+                                        if (sourceChapter != chapterIndex || !controls.edge || webView?.isAttachedToWindow != true) return@post
+                                        val current = controls.brightness.takeIf { it >= 0 } ?:
+                                            (android.provider.Settings.System.getInt(context.contentResolver,
+                                                android.provider.Settings.System.SCREEN_BRIGHTNESS, 128) * 100 / 255)
+                                        controls.brightness = (current + change).coerceIn(3, 100)
+                                        if (finished) controls.save()
                                     }
                                 }
 
@@ -486,7 +554,7 @@ fun EpubReaderScreen(
                                         }.getOrDefault(1f)
                                         val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
                                             .filterIsInstance<Activity>().firstOrNull()
-                                        if (!scrollMode && view != null && view.isAttachedToWindow &&
+                                        if (!scrollMode && !baseReduceMotion && !eInkMode && controls.duration > 0 && view != null && view.isAttachedToWindow &&
                                             view.width > 0 && view.height > 0 && animatorScale > 0f && activity != null) {
                                             val location = IntArray(2)
                                             view.getLocationInWindow(location)
@@ -539,10 +607,12 @@ fun EpubReaderScreen(
                                     val fraction = if (isRestoringPosition) initialChapterFraction else 0f
                                     sentFont = null
                                     val loadingChapter = chapterIndex
-                                    view.evaluateJavascript("window.paperlightInitialAppearance = ${appearance.json()};" +
+                                    view.evaluateJavascript(interactionScript() + "window.paperlightInitialAppearance = ${appearance.json()};" +
+                                        "if(!document.documentElement.lang)document.documentElement.lang=${JSONObject.quote(publication.language.ifBlank { java.util.Locale.getDefault().toLanguageTag() })};" +
+                                        "window.paperlightColors = ${chosenPalette.webColors()};" +
                                         "window.paperlightExternalChapters = ${latestBoundary != null};" + buildReaderScript(
                                         themeMode, appearance.size, fraction, scrollMode, loadingChapter,
-                                        view.width, view.height, flip && !eInkMode, reduceMotion, eInkMode,
+                                        view.width, view.height, flip, baseReduceMotion, eInkMode,
                                         lastChapterIndex = publication.chapters.lastIndex,
                                     )) {
                                         if (chapterIndex == loadingChapter) {
@@ -582,6 +652,11 @@ fun EpubReaderScreen(
 
                     }
                 )
+                if (!readerReady && kindle) {
+                    Box(Modifier.matchParentSize().background(background), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = palette.accent)
+                    }
+                }
                 chapterSnapshot?.let { bitmap ->
                     if (flip && !eInkMode) ChapterTurnSheet(bitmap, snapshotProgress.value, chapterTurnDirection,
                         palette.paper, Modifier.matchParentSize())
@@ -591,7 +666,7 @@ fun EpubReaderScreen(
                         })
                 }
             }
-            ReaderFooter(Modifier.align(Alignment.BottomCenter), palette, chapterTitles[chapterIndex],
+            if (showFooter) ReaderFooter(Modifier.align(Alignment.BottomCenter), controls, palette, chapterTitles[chapterIndex],
                 if (!scrollMode && reportedChapter == chapterIndex) "${page + 1}/$pageCount" else null,
                 displayProgress)
             if (barsVisible) {
@@ -647,8 +722,8 @@ fun EpubReaderScreen(
                         FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (compact) 3 else 6) {
                             ReaderBottomAction(Icons.Rounded.List, "Contents") { showContents = true }
                             ReaderBottomAction(Icons.Rounded.TextFields, "Type") { showAppearance = true }
-                            ReaderBottomAction(if (themeMode == 0) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                                if (themeMode == 0) "Dark" else "Light", enabled = !eInkMode) { themeMode = 1 - themeMode }
+                            ReaderBottomAction(if (!palette.dark) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                                if (!palette.dark) "Dark" else "Light", enabled = !eInkMode) { toggleTheme() }
                             ReaderBottomAction(Icons.Rounded.Search, "Search") { showSearch = true }
                             ReaderBottomAction(Icons.Rounded.Edit, "Notes") { showNotes = true }
                             ReaderBottomAction(Icons.Rounded.PlayArrow, if (speech.speaking) "Stop" else "Listen",
@@ -820,52 +895,75 @@ fun EpubReaderScreen(
             )
         }
         if (settingsOpen) {
+            DisposableEffect(controls) { onDispose { controls.save() } }
+            var tab by remember { mutableIntStateOf(0) }
             AlertDialog(
                 onDismissRequest = { settingsOpen = false },
-                title = { Text("Reader settings") },
+                title = { Column {
+                    Text("Reader settings")
+                    ReaderTabs(listOf("Reading", "Controls", "Screen", "Auto"), tab) { tab = it }
+                } },
                 text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text("Read aloud uses Android text-to-speech and works offline when an offline voice is installed.",
-                            style = MaterialTheme.typography.bodySmall)
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Text("Show or hide reading controls", style = MaterialTheme.typography.labelLarge)
-                        listOf(false to "Double tap", true to "Single tap").forEach { (single, label) ->
-                            val choose = {
-                                singleTap = single
-                                preferences.edit().putBoolean("singleTapBars", single).apply()
-                            }
-                            Row(Modifier.fillMaxWidth().clickable(onClick = choose), verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(selected = singleTap == single, onClick = choose)
-                                Text(label)
-                            }
+                    Column(Modifier.verticalScroll(key(tab) { rememberScrollState() })) {
+                        if (tab == 3) PlaybackOptions(controls, scrollMode) {
+                            val mode = if (scrollMode && !reduceMotion && controls.pacing in listOf("smooth", "line"))
+                                controls.pacing else "page"
+                            settingsOpen = false
+                            barsVisible = false
+                            webView?.evaluateJavascript("window.paperlightAuto?.('$mode',${controls.pace})", null)
                         }
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Text("Reading mode", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(false to "Pages", true to "Scroll").forEach { (scroll, label) ->
-                                FilterChip(selected = scrollMode == scroll, onClick = {
-                                    if (scrollMode != scroll) {
-                                        scrollMode = scroll
-                                        preferences.edit().putBoolean("scrollMode", scroll).apply()
-                                        webView?.evaluateJavascript("window.paperlightSetScroll?.($scroll)", null)
+                        else if (tab == 2) ScreenOptions(controls, textReader = true)
+                        else if (tab == 1) TapOptions(controls)
+                        else {
+                            Text("Read aloud uses Android text-to-speech and works offline when an offline voice is installed.",
+                                style = MaterialTheme.typography.bodySmall)
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            if (controls.zones) Text("Tap the center to show controls. Edit zones under Controls.")
+                            else {
+                                Text("Show or hide reading controls", style = MaterialTheme.typography.labelLarge)
+                                listOf(false to "Double tap", true to "Single tap").forEach { (single, label) ->
+                                    val choose = {
+                                        singleTap = single
+                                        preferences.edit().putBoolean("singleTapBars", single).apply()
                                     }
-                                }, label = { Text(label) })
-                            }
-                        }
-                        if (!scrollMode) {
-                            Text("Page transition", style = MaterialTheme.typography.labelLarge)
-                            if (eInkMode) {
-                                Text("Page animations are off in E-Ink mode.", style = MaterialTheme.typography.bodySmall)
-                            } else {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(true to "Page flip", false to "Slide").forEach { (useFlip, label) ->
-                                        FilterChip(selected = flip == useFlip, onClick = {
-                                            flip = useFlip
-                                            preferences.edit().putBoolean("pageFlip", flip).apply()
-                                            webView?.evaluateJavascript("window.paperlightSetFlip?.($flip)", null)
-                                        }, label = { Text(label) })
+                                    Row(Modifier.fillMaxWidth().clickable(onClick = choose), verticalAlignment = Alignment.CenterVertically) {
+                                        RadioButton(selected = singleTap == single, onClick = choose)
+                                        Text(label)
                                     }
                                 }
+                                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            }
+                            Text("Reading mode", style = MaterialTheme.typography.labelLarge)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(false to "Pages", true to "Scroll").forEach { (scroll, label) ->
+                                    FilterChip(selected = scrollMode == scroll, onClick = {
+                                        if (scrollMode != scroll) {
+                                            scrollMode = scroll
+                                            preferences.edit().putBoolean("scrollMode", scroll).apply()
+                                            webView?.evaluateJavascript("window.paperlightSetScroll?.($scroll)", null)
+                                        }
+                                    }, label = { Text(label) })
+                                }
+                            }
+                            if (!scrollMode) {
+                                Text("Page transition", style = MaterialTheme.typography.labelLarge)
+                                if (eInkMode) {
+                                    Text("Page animations are off in E-Ink mode.", style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf(true to "Page flip", false to "Slide").forEach { (useFlip, label) ->
+                                            FilterChip(selected = flip == useFlip, onClick = {
+                                                flip = useFlip
+                                                preferences.edit().putBoolean("pageFlip", flip).apply()
+                                                webView?.evaluateJavascript("window.paperlightSetFlip?.($flip)", null)
+                                            }, label = { Text(label) })
+                                        }
+                                    }
+                                }
+                            }
+                            if (!scrollMode && !reduceMotion) {
+                                AppearanceSlider("Transition", if (controls.duration == 0) "Instant" else "${controls.duration} ms",
+                                    controls.duration.toFloat(), 0f..600f) { controls.duration = (it.toInt() / 20) * 20 }
                             }
                         }
                     }
@@ -1042,7 +1140,7 @@ private fun ChapterList(
 }
 
 @Composable
-private fun ReaderFooter(modifier: Modifier, palette: ReaderPalette, title: String, page: String?, progress: Float) {
+private fun ReaderFooter(modifier: Modifier, controls: ReaderControls, palette: ReaderPalette, title: String, page: String?, progress: Float) {
     val context = LocalContext.current
     var time by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var battery by remember { mutableIntStateOf(-1) }
@@ -1057,15 +1155,15 @@ private fun ReaderFooter(modifier: Modifier, palette: ReaderPalette, title: Stri
     val label = MaterialTheme.typography.labelSmall
     Row(modifier.fillMaxWidth().background(palette.panel).heightIn(min = 23.dp).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(listOfNotNull(battery.takeIf { it in 0..100 }?.let { "$it%" },
-            DateFormat.getTimeFormat(context).format(java.util.Date(time))).joinToString("  "),
+        if (controls.battery || controls.clock) Text(listOfNotNull(battery.takeIf { controls.battery && it in 0..100 }?.let { "$it%" },
+            DateFormat.getTimeFormat(context).format(java.util.Date(time)).takeIf { controls.clock }).joinToString("  "),
             color = palette.ink, style = label, maxLines = 1)
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center) {
-            Text(title, Modifier.weight(1f, fill = false), color = palette.ink, style = label,
+            if (controls.chapter) Text(title, Modifier.weight(1f, fill = false), color = palette.ink, style = label,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (page != null) Text(" ($page)", color = palette.ink, style = label, maxLines = 1)
+            if (controls.page && page != null) Text(" ($page)", color = palette.ink, style = label, maxLines = 1)
         }
-        Text(String.format(java.util.Locale.getDefault(), "%.1f%%", progress * 100),
+        if (controls.progress) Text(String.format(java.util.Locale.getDefault(), "%.1f%%", progress * 100),
             color = palette.ink, style = label, maxLines = 1)
     }
 }
@@ -1075,7 +1173,7 @@ private fun loadChapter(webView: WebView, chapter: EpubChapter, html: String = c
     webView.loadDataWithBaseURL(base, html, "text/html", "UTF-8", null)
 }
 
-internal fun chapterHtml(chapter: EpubChapter): String {
+internal fun chapterHtml(chapter: EpubChapter, kindle: Boolean = false): String {
     // Publication scripting is not supported in this milestone. Strip scripts and inline
     // event handlers before loading so an imported book cannot execute arbitrary JS.
     val bytes = chapter.file.readBytes()
@@ -1096,12 +1194,29 @@ internal fun chapterHtml(chapter: EpubChapter): String {
         .replace(Regex("\\s+on[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOption.IGNORE_CASE), "")
         .replace(Regex("<(iframe|object|embed)\\b[^>]*>[\\s\\S]*?</\\1\\s*>", RegexOption.IGNORE_CASE), "")
         .replace(Regex("(href|src)\\s*=\\s*([\"'])\\s*javascript:[^\"']*\\2", RegexOption.IGNORE_CASE), "$1=\"#\"")
+    val prepared = if (kindle) deferKindleImages(html) else html
     val viewport = """<meta name="viewport" content="width=device-width, initial-scale=1">""" +
         if (chapter.prePaginated) """<meta name="paperlight-pre-paginated" content="true">""" else ""
-    val head = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE).find(html)
-    val document = if (head == null) viewport + html else
-        html.substring(0, head.range.last + 1) + viewport + html.substring(head.range.last + 1)
+    val head = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE).find(prepared)
+    val document = if (head == null) viewport + prepared else
+        prepared.substring(0, head.range.last + 1) + viewport + prepared.substring(head.range.last + 1)
     return "<!doctype html>" + document
+}
+
+// WebView starts fetching images before onPageFinished. Only defer images whose
+// intrinsic space is already reserved, so loading cannot shift the saved page.
+private val kindleImage = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val imageWidth = Regex("""\swidth\s*=""", RegexOption.IGNORE_CASE)
+private val imageHeight = Regex("""\sheight\s*=""", RegexOption.IGNORE_CASE)
+private val imageLoading = Regex("""\sloading\s*=""", RegexOption.IGNORE_CASE)
+internal fun deferKindleImages(html: String): String {
+    if (kindleImage.findAll(html).take(49).count() < 49) return html
+    return kindleImage.replace(html) { match ->
+        val tag = match.value
+        if (imageWidth.containsMatchIn(tag) && imageHeight.containsMatchIn(tag) && !imageLoading.containsMatchIn(tag))
+            tag.replaceRange(4, 4, " loading=\"lazy\" decoding=\"async\"")
+        else tag
+    }
 }
 
 private fun viewNext(view: WebView?, direction: Int) {
@@ -1111,7 +1226,11 @@ private fun viewNext(view: WebView?, direction: Int) {
 private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction: Float, scrollMode: Boolean, chapterIndex: Int, widthPx: Int, heightPx: Int, flip: Boolean, reduceMotion: Boolean, eInkMode: Boolean, lastChapterIndex: Int): String = """
 (function(){
  const palettes={white:{bg:'#F9F9F5',fg:'#2C302E',link:'#395F55'},dark:{bg:'#1D201F',fg:'#E1DFD5',link:'#B4CA9A'},eink:{bg:'#FFFFFF',fg:'#000000',link:'#000000'}};
- let preferredMode=${when (themeMode) { 1 -> "'dark'"; else -> "'white'" }};
+ let preferredMode=${when (themeMode) { 0 -> "'white'"; else -> "'dark'" }};
+ if(window.paperlightColors){
+   palettes.reader=window.paperlightColors;
+   if(preferredMode!=='white') preferredMode='reader';
+ }
  let eink=$eInkMode;
  let mode=eink?'eink':preferredMode;
  if(document.getElementById('paperlight-style')) return null;
@@ -1140,7 +1259,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  function applyDarkText(){
    darkText.textContent=mode==='eink'
      ? ".paperlight-content:where(:not(.paperlight-positioned)) :is(p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,td,th,figcaption,span,em,strong,a){color:#000!important;background-color:transparent!important;}"
-     : mode==='dark'
+     : mode!=='white'
      ? ".paperlight-content:where(:not(.paperlight-positioned)) :is(p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,td,th,figcaption){color:inherit!important;background-color:transparent!important;} .paperlight-content:where(:not(.paperlight-positioned)) :is(span,em,strong):not(a *){color:inherit!important;}"
      : "";
  }
@@ -1154,7 +1273,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  let dragDirection=0;
  let dragStyle='';
  let dragScroll=false;
- let underPage=null, backPage=null;
+ let underPage=null, backPage=null, frontPage=null;
  const fold=document.createElement('div');
  fold.setAttribute('aria-hidden','true');
  fold.style.cssText='display:none;position:fixed;inset:0;pointer-events:none;z-index:1;background-size:100% 100%';
@@ -1272,15 +1391,33 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      window.innerHeight>48?window.innerHeight:Math.round($heightPx/ratio)];
  }
  function textTopInset(margin,height){
-   return fullCanvas?0:Math.min(margin+32,Math.floor(height/3));
+   return fullCanvas?0:Math.min(type.top>=0?type.top:margin+32,Math.floor(height/3));
  }
+ let blanksMarked=false;
  function configureMode(){
+   if(type.trim&&!fullCanvas&&!blanksMarked){
+     for(const p of content.querySelectorAll('p')){
+       if(!p.textContent.trim()&&![...p.children].some(child=>child.localName!=='br'))
+         p.setAttribute('data-reader-blank','');
+     }
+     blanksMarked=true;
+   }
    const [width,height]=viewportSize();
    layoutWidth=width; layoutHeight=height;
    const margin=fullCanvas?0:Math.min(type.margins,Math.floor(Math.min(width,height)/4));
    const topInset=textTopInset(margin,height);
    const contentWidth=Math.max(1,width-2*margin);
-   const contentHeight=Math.max(1,height-topInset-margin);
+   const bottomInset=fullCanvas?0:Math.min(type.bottom>=0?type.bottom:margin,Math.floor(height/3));
+   const contentHeight=Math.max(1,height-topInset-bottomInset);
+   const spread=type.spread&&!scrolling&&!fullCanvas&&width>=600&&width>height;
+   const columnWidth=spread?width/2-2*margin:contentWidth;
+   const effects=fullCanvas?'':[
+     type.bold?'font-weight:bold!important;':'',
+     type.italic?'font-style:italic!important;':'',
+     type.shadow&&!eink?'text-shadow:0 1px 2px rgba(0,0,0,.35)!important;':'',
+     type.hyphens?'-webkit-hyphens:auto!important;hyphens:auto!important;':'',
+     type.wordSpacing?'word-spacing:'+type.wordSpacing/100+'em!important;':'',
+   ].join('');
    const family=type.font==='custom'?(customFontReady?'PaperlightCustom, serif':'serif'):type.font;
    const texture=fullCanvas||eink?'none':type.texture==='grid'
      ? 'repeating-linear-gradient(0deg,transparent 0 19px,rgba(128,128,128,.11) 19px 20px),repeating-linear-gradient(90deg,transparent 0 19px,rgba(128,128,128,.11) 19px 20px)'
@@ -1313,14 +1450,22 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
        box-sizing:content-box!important;
        width:${'$'}{contentWidth}px!important;
        height:${'$'}{scrolling?'auto':contentHeight+'px'}!important;
-       margin:${'$'}{topInset}px ${'$'}{margin}px ${'$'}{margin}px!important;
-       columns:${'$'}{scrolling?'auto':contentWidth+'px 1'}!important;
+       margin:${'$'}{topInset}px ${'$'}{margin}px ${'$'}{bottomInset}px!important;
+       columns:${'$'}{scrolling?'auto':columnWidth+'px '+(spread?2:1)}!important;
+       column-rule:${'$'}{spread?'1px solid rgba(128,128,128,.24)':'none'}!important;
        column-gap:${'$'}{2*margin}px!important;
        column-fill:auto!important;overflow-wrap:anywhere!important;
        font-family:${'$'}{family}!important;line-height:${'$'}{type.lineHeight}!important;
      }
      .paperlight-content :is(p,li,dd,blockquote){
-       font-family:${'$'}{family}!important;line-height:${'$'}{type.lineHeight}!important;letter-spacing:${'$'}{(type.letterSpacing||0)/100}em!important;margin-bottom:${'$'}{type.paragraphSpacing??1}em!important;${'$'}{alignment}
+       font-family:${'$'}{family}!important;line-height:${'$'}{type.lineHeight}!important;letter-spacing:${'$'}{(type.letterSpacing||0)/100}em!important;margin-bottom:${'$'}{type.paragraphSpacing??1}em!important;${'$'}{alignment}${'$'}{effects}
+     }
+     .paperlight-content p{
+       ${'$'}{!fullCanvas&&type.indent>=0?'text-indent:'+type.indent/10+'em!important;':''}
+     }
+     ${'$'}{type.trim&&!fullCanvas?'.paperlight-content p[data-reader-blank]{display:none!important;}':''}
+     .paperlight-content :is(h1,h2,h3,h4,h5,h6){
+       ${'$'}{effects}
      }
      .paperlight-content.paperlight-cover{
        position:relative!important;display:block!important;
@@ -1360,7 +1505,9 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    if(scrolling) return;
    pageStride=Math.max(1,viewport.clientWidth);
    const overflow=Math.max(0,viewport.scrollWidth-viewport.clientWidth);
-   pageTotal=Math.round(overflow/pageStride)+1;
+   // An odd final column still needs its own spread.
+   pageTotal=(type.spread&&!fullCanvas&&layoutWidth>=600&&layoutWidth>layoutHeight
+     ?Math.ceil(Math.max(0,overflow-1)/pageStride):Math.round(overflow/pageStride))+1;
    // Column overflow can end inside the final page's right margin.
    // Extend scrollable space to the page boundary without changing text layout.
    if(pageTotal>1){
@@ -1395,17 +1542,48 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  };
  window.paperlightSetScroll=function(next){
    reflow(()=>{scrolling=next;});
+   indexSheets();
  };
  configureMode();
  let preferredFlip=$flip;
  let flip=preferredFlip&&!eink;
  window.paperlightSetFlip=function(enabled){preferredFlip=enabled;flip=preferredFlip&&!eink;};
- const reducedMotion=()=>$reduceMotion||window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+ const reducedMotion=()=>eink||window.paperlightControls?.duration===0||$reduceMotion||window.matchMedia('(prefers-reduced-motion: reduce)').matches;
  // Keep a real adjacent page beneath the turning sheet. Both directions use
  // the SAME right-to-left fold, with time reversed for a backward turn.
  // Record only the text runs and media actually intersecting one page.
  // Layout reads happen before the detached sheet is inserted, avoiding a
  // style/layout cycle for each run and keeping animation frames DOM-free.
+ // Keep an index of nearby inline runs and media for long, illustrated books.
+ // The observer tracks reflow and columns without forcing layout for every node
+ // during a finger drag. Fall back to the full list until a new position settles.
+ let sheetIndex=null;
+ function indexSheets(){
+   sheetIndex?.observer.disconnect();
+   sheetIndex=null;
+   if(!lightweightCurl||!window.IntersectionObserver||scrolling) return;
+   const runs=new Map(),near=new Set();
+   const walker=document.createTreeWalker(content,NodeFilter.SHOW_TEXT);
+   while(walker.nextNode()){
+     const node=walker.currentNode, parent=node.parentElement;
+     if(!node.data.trim()||parent.closest('script,style,noscript,svg,[hidden]')) continue;
+     if(!runs.has(parent)) runs.set(parent,[]);
+     runs.get(parent).push(node);
+   }
+   const media=new Set(content.querySelectorAll('img,svg,video'));
+   const index={near,runs,media,ready:false};
+   index.observer=new window.IntersectionObserver(entries=>{
+     for(const entry of entries){
+       if(entry.isIntersecting) near.add(entry.target);
+       else near.delete(entry.target);
+     }
+     index.ready=true;
+   },{root:viewport,rootMargin:'0px 200% 0px 200%'});
+   for(const el of runs.keys()) index.observer.observe(el);
+   for(const el of media) index.observer.observe(el);
+   sheetIndex=index;
+ }
+ indexSheets();
  function visibleSheet(offset){
    const original=viewport.scrollLeft;
    const sheet=document.createElement('div');
@@ -1414,14 +1592,14 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    sheet.style.backgroundImage=computed.backgroundImage;
    sheet.setAttribute('aria-hidden','true');
    sheet.dataset.paperlightSheet='visible';
-   viewport.scrollLeft=offset;
-   const frame=viewport.getBoundingClientRect();
+   const bounds=viewport.getBoundingClientRect();
+   const frame={left:bounds.left+offset-original,top:bounds.top};
    const intersects=r=>r.width>0&&r.height>0&&r.right>frame.left&&r.left<frame.left+layoutWidth&&r.bottom>frame.top&&r.top<frame.top+layoutHeight;
-   try {
-     const walker=document.createTreeWalker(content,NodeFilter.SHOW_TEXT);
+   {
+     const index=sheetIndex?.ready&&sheetIndex.near.size?sheetIndex:null;
+     const nodes=index?[...index.near].flatMap(el=>index.runs.get(el)||[]):textNodes().map(item=>item.node);
      const range=document.createRange();
-     while(walker.nextNode()){
-       const node=walker.currentNode;
+     for(const node of nodes){
        if(!node.length||node.parentElement.closest('script,style,noscript,svg,[hidden]')) continue;
        range.selectNodeContents(node);
        const lines=Array.from(range.getClientRects()).filter(intersects);
@@ -1467,21 +1645,21 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
          }
        }
      }
-     for(const media of content.querySelectorAll('img,svg,video')){
+     const images=index?[...index.near].filter(el=>index.media.has(el)):content.querySelectorAll('img,svg,video');
+     for(const media of images){
        const rect=media.getBoundingClientRect();
        if(!intersects(rect)) continue;
        const copy=media.cloneNode(true);
+       if(copy.localName==='img') copy.loading='eager';
        copy.removeAttribute('id');
        copy.querySelectorAll?.('[id]').forEach(item=>item.removeAttribute('id'));
        copy.style.cssText='position:absolute!important;margin:0!important;padding:0!important;max-width:none!important;max-height:none!important;left:'+(rect.left-frame.left)+'px!important;top:'+(rect.top-frame.top)+'px!important;width:'+rect.width+'px!important;height:'+rect.height+'px!important;';
        sheet.appendChild(copy);
      }
-   } finally {viewport.scrollLeft=original;}
-   document.body.appendChild(sheet);
+   }
    return sheet;
  }
  function copyPage(offset){
-   if(lightweightCurl) return visibleSheet(offset);
    const copy=viewport.cloneNode(true);
    copy.removeAttribute('id');
    copy.querySelectorAll('[id]').forEach(node=>node.removeAttribute('id'));
@@ -1496,18 +1674,30 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  function prepareCurl(direction){
    if(underPage) return;
    const adjacent=page()+direction;
-   // Current chapter pages retain their exact rendered columns and images.
-   underPage=copyPage((direction>0?Math.min(total()-1,adjacent):page())*step());
-   underPage.style.zIndex='0';
-   viewport.style.zIndex='1';
-   if(direction<0 && adjacent>=0){dragScroll=true;moveTo(adjacent*step(),'instant');}
+   const lower=(direction>0?Math.min(total()-1,adjacent):page())*step();
+   if(lightweightCurl){
+     // Changing clip-path on a long column flow rebuilds the entire layer in
+     // WebView. Keep that layer stationary and clip just one screen of runs.
+     underPage=visibleSheet(lower);
+     frontPage=visibleSheet((direction>0?page():Math.max(0,adjacent))*step());
+     underPage.style.zIndex='1';
+     frontPage.style.zIndex='2';
+     frontPage.dataset.paperlightSheet='front';
+     document.body.appendChild(underPage);
+     document.body.appendChild(frontPage);
+   }else{
+     underPage=copyPage(lower);
+     underPage.style.zIndex='0';
+     viewport.style.zIndex='1';
+     if(direction<0 && adjacent>=0){dragScroll=true;moveTo(adjacent*step(),'instant');}
+   }
    // Model the reverse side as paper without cloning the chapter a second time.
    backPage=document.createElement('div');
    backPage.style.cssText='position:fixed;inset:0;pointer-events:none;background:'+palettes[mode].bg;
    document.body.appendChild(backPage);
-   backPage.style.zIndex='2';
+   backPage.style.zIndex='3';
    backPage.style.opacity='1';
-   fold.style.zIndex='3';
+   fold.style.zIndex='4';
  }
  function curlFrame(direction,progress){
    prepareCurl(direction);
@@ -1538,7 +1728,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    const polygon=points=>'polygon('+(points.length?points:[[0,0],[0,0],[0,0]])
      .map(([x,y])=>x+'px '+y+'px').join(',')+')';
    const lifted=half(1);
-   viewport.style.setProperty('clip-path',polygon(half(-1)));
+   (frontPage||viewport).style.setProperty('clip-path',polygon(half(-1)));
    backPage.style.transformOrigin='0 0';
    backPage.style.transform='matrix('+[1-2*nx*nx,-2*nx*ny,-2*nx*ny,1-2*ny*ny,2*distance*nx,2*distance*ny].join(',')+')';
    backPage.style.clipPath=polygon(lifted);
@@ -1573,7 +1763,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      function frame(now){
        if(generation!==motionGeneration){resolve();return;}
        if(began===undefined) began=now;
-       const t=Math.min(1,(now-began)/Math.max(75,220*Math.abs(end-start)));
+       const t=Math.min(1,(now-began)/Math.max(16,(window.paperlightControls?.duration??220)*Math.abs(end-start)));
        const eased=1-Math.pow(1-t,3);
        preview(direction,start+(end-start)*eased,style);
        if(t<1) window.requestAnimationFrame(frame);
@@ -1752,6 +1942,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
        range.surroundContents(mark);
      }
    }
+   indexSheets();
    drawNoteMarkers();
  };
  window.paperlightShowRange=function(start,end){
@@ -1859,6 +2050,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    else window.paperlightRestore(0);
  });
  function resetDrag(){
+   frontPage?.remove();frontPage=null;
    underPage?.remove();backPage?.remove();underPage=null;backPage=null;
    viewport.style.removeProperty('z-index');
    if(!dragStyle) return;
@@ -1873,17 +2065,54 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    fold.style.backgroundImage='';
    if(restoreSlide) moveTo(currentPage*step(),'instant');
  }
+ // Drive scrolling from elapsed time so subpixel motion survives rounding by WebView.
+ let autoFrame=null;
+ window.paperlightStopAuto=function(){
+   if(autoFrame===null) return;
+   window.cancelAnimationFrame(autoFrame);
+   autoFrame=null;
+   report();
+ };
+ window.paperlightAuto=function(mode,seconds){
+   window.paperlightStopAuto();
+   let last=performance.now(), offset=position(), elapsed=0, lastReport=last;
+   const interval=Math.max(3,seconds)*1000;
+   const line=parseFloat(window.getComputedStyle(content).lineHeight)||24;
+   const distance=mode==='line'?line:step();
+   function advance(now){
+     const delta=Math.min(250,Math.max(0,now-last));
+     last=now;
+     if(document.hidden||(!turning&&(scrolling?position()>=maxOffset()-1:page()>=total()-1))){
+       window.paperlightStopAuto();
+       return;
+     }
+     elapsed+=delta;
+     if(mode==='smooth'&&scrolling){
+       offset+=delta*step()/interval;
+       moveTo(offset,'instant');
+       if(now-lastReport>=800){report();lastReport=now;}
+     }else if(elapsed>=interval*distance/step()){
+       elapsed=0;
+       if(mode==='line'&&scrolling) moveTo(position()+line,'instant');
+       else window.paperlightMove(1);
+     }
+     autoFrame=window.requestAnimationFrame(advance);
+   }
+   autoFrame=window.requestAnimationFrame(advance);
+ };
  let touchStart;
  function edgeSwipe(start,dx,dy){
    return Math.abs(dy)>Math.abs(dx)*1.4&&(dy<0?start.atBottom:start.atTop);
  }
  let previousTap;
  window.addEventListener('touchstart',event=>{
+   window.paperlightStopAuto();
    const touch=event.touches.length===1?event.touches[0]:null;
    touchStart=touch?{x:touch.clientX,y:touch.clientY,time:performance.now(),
+     brightness:0,edge:window.paperlightControls?.edge&&touch.clientX<=Math.min(40,layoutWidth*.10),
      atTop:position()<=1,atBottom:position()>=maxOffset()-1}:null;
  },{passive:true});
- window.addEventListener('touchcancel',()=>{touchStart=null;previousTap=null;resetDrag();report();},{passive:true});
+ window.addEventListener('touchcancel',()=>{if(touchStart?.adjusting) Paperlight.onBrightness($chapterIndex,0,true);touchStart=null;previousTap=null;resetDrag();report();},{passive:true});
  window.addEventListener('touchmove',event=>{
    if(!touchStart||turning||event.touches.length!==1||window.getSelection()?.toString()){
      resetDrag();
@@ -1892,6 +2121,14 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    const touch=event.touches[0];
    const dx=touch.clientX-touchStart.x;
    const dy=touch.clientY-touchStart.y;
+   if(touchStart.edge&&(touchStart.adjusting||Math.abs(dy)>6&&Math.abs(dy)>Math.abs(dx)*1.5)){
+     touchStart.adjusting=true;
+     if(event.cancelable) event.preventDefault();
+     const amount=Math.round(-dy*130/layoutHeight);
+     if(amount!==touchStart.brightness) Paperlight.onBrightness($chapterIndex,amount-touchStart.brightness,false);
+     touchStart.brightness=amount;
+     return;
+   }
    if(scrolling){
      // Reserve outward drags only when the gesture began at a chapter edge.
      if(event.cancelable&&edgeSwipe(touchStart,dx,dy)) event.preventDefault();
@@ -1917,6 +2154,12 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  window.addEventListener('touchend',event=>{
    const start=touchStart;
    touchStart=null;
+   if(start?.adjusting){
+     Paperlight.onBrightness($chapterIndex,0,true);
+     previousTap=null;
+     resetDrag();
+     return;
+   }
    if(!start||event.touches.length||window.getSelection()?.toString()){
      resetDrag();
      previousTap=null;
@@ -1925,6 +2168,12 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    const touch=event.changedTouches[0];
    const dx=touch.clientX-start.x;
    const dy=touch.clientY-start.y;
+   if(!scrolling&&Math.abs(dy)>55&&Math.abs(dy)>Math.abs(dx)*1.5){
+     previousTap=null;
+     resetDrag();
+     Paperlight.onZone?.($chapterIndex,dy<0?9:10);
+     return;
+   }
    const horizontal=Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.4;
    const vertical=scrolling&&Math.abs(dy)>45&&edgeSwipe(start,dx,dy);
    if(vertical||(horizontal&&(!scrolling||(dx<0?start.atBottom:start.atTop)))){
@@ -1947,6 +2196,12 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      Paperlight.onNoteTap($chapterIndex,note.dataset.noteId);
      return;
    }
+   if(window.paperlightControls?.zones){
+     const cell=(v,size)=>Math.min(2,Math.max(0,Math.floor(3*v/size)));
+     Paperlight.onZone($chapterIndex,cell(touch.clientY,layoutHeight)*3+cell(touch.clientX,layoutWidth));
+     previousTap=null;
+     return;
+   }
    if(previousTap&&now-previousTap.time<320&&Math.hypot(touch.clientX-previousTap.x,touch.clientY-previousTap.y)<36){
      previousTap=null;
      Paperlight.onReaderTap($chapterIndex,2);
@@ -1955,7 +2210,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
      Paperlight.onReaderTap($chapterIndex,1);
    }
  },{passive:true});
- window.paperlightTheme=function(next){preferredMode=palettes[next]&&next!=='eink'?next:'white';mode=eink?'eink':preferredMode;resetDrag();viewport.style.backgroundColor=palettes[mode].bg;document.documentElement.style.setProperty('background',palettes[mode].bg,'important');document.body.style.setProperty('color',palettes[mode].fg,'important');style.textContent=style.textContent.replace(/a\{color:[^}]+\}/,`a{color:${'$'}{palettes[mode].link}!important;}`);applyDarkText();applyPalette();};
+ window.paperlightTheme=function(next,colors){if(colors) palettes.reader=colors;preferredMode=palettes[next]&&next!=='eink'?next:'white';mode=eink?'eink':preferredMode;resetDrag();viewport.style.backgroundColor=palettes[mode].bg;document.documentElement.style.setProperty('background',palettes[mode].bg,'important');document.body.style.setProperty('color',palettes[mode].fg,'important');style.textContent=style.textContent.replace(/a\{color:[^}]+\}/,`a{color:${'$'}{palettes[mode].link}!important;}`);applyDarkText();applyPalette();};
  window.paperlightSetEInk=function(enabled){eink=enabled;mode=eink?'eink':preferredMode;flip=preferredFlip&&!eink;resetDrag();viewport.style.backgroundColor=palettes[mode].bg;document.documentElement.style.setProperty('background',palettes[mode].bg,'important');document.body.style.setProperty('color',palettes[mode].fg,'important');style.textContent=style.textContent.replace(/a\{color:[^}]+\}/,`a{color:${'$'}{palettes[mode].link}!important;}`);applyDarkText();applyPalette();reflow(()=>{});};
  function readingAnchor(){
    if(!document.caretRangeFromPoint) return null;
@@ -1972,6 +2227,7 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
    return null;
  }
  function reflow(change){
+   window.paperlightStopAuto?.();
    resetDrag();
    const anchor=readingAnchor();
    const progress=fraction();
@@ -2019,11 +2275,18 @@ private fun buildReaderScript(themeMode: Int, fontScale: Float, initialFraction:
  });
  restore($initialFraction);
  // Image dimensions can arrive after the first pagination pass.
+ let pendingMediaLayout=false;
  content.addEventListener('load',event=>{
-   if(scrolling||turning||drag||!event.target?.matches?.('img,image,video')) return;
-   measurePages();
-   moveTo(currentPage*step(),'instant');
-   report();
+   if(scrolling||pendingMediaLayout||!event.target?.matches?.('img,image,video')) return;
+   pendingMediaLayout=true;
+   window.requestAnimationFrame(function updateMedia(){
+     if(turning||drag){window.requestAnimationFrame(updateMedia);return;}
+     pendingMediaLayout=false;
+     if(scrolling) return;
+     measurePages();
+     moveTo(currentPage*step(),'instant');
+     report();
+   });
  },true);
 
 })();

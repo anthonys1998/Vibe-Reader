@@ -13,6 +13,21 @@ Vibe Reader is an Android ebook library and reader. Books are imported into app-
 - Back up and restore books, reading data, settings, discovery sources, and conversion checkpoints. Export a book in its original format or share its original file. Including the Groq API key in a backup requires a password and encrypts the key.
 - Generate note summaries with Groq, then edit and save them locally. Summary generation uses the network; saved summaries can be read and edited offline. Regenerating after manual edits requires confirmation.
 
+## Customize the reader
+
+Open a text book and double-tap the page to show the toolbar. If you enabled single taps or custom zones, tap the center instead.
+
+- **Type → Color** offers 12 paper and ink combinations, custom hex colors, textures and E-Ink mode. The toolbar's day/night button recalls the last palette used for each brightness group.
+- **Type → Type** adjusts the font, weight, italics, shadow, alignment, indentation, hyphenation and spacing. Automatic hyphenation depends on WebView language support.
+- **Type → Page** adjusts side, top and bottom margins. Two-page landscape mode applies to reflowable text in Pages mode at widths of 600 CSS pixels or more.
+- **Type → Saved** stores up to four appearance profiles. Profiles share your current imported font file. Reader controls and E-Ink mode are separate settings.
+- **More → Reader settings → Reading** switches between Pages and Scroll. Set transition time to zero for instant turns.
+- **Controls** maps eight tap zones and two vertical swipes to reader actions. The center always toggles the toolbar when zones are on. Vertical gestures in Scroll mode remain available for scrolling. Volume-key paging is optional.
+- **Screen** controls brightness, the left-edge brightness gesture, screen wake, orientation, the status bar and individual footer fields. The reader restores the window settings when you leave.
+- **Auto** adjusts read-aloud pitch and speed. Set seconds per screen for automatic page turns, or select smooth or line movement in Scroll mode. Touch the page to stop. Auto-read stops at chapter boundaries. Reduced motion and E-Ink use page steps.
+
+PDF and comic readers share the screen brightness, screen wake, status bar, orientation and volume-key controls. Fixed-layout pages retain their original geometry.
+
 ## Build locally
 
 Open this repository in Android Studio and allow Gradle to sync. The app version name is 2.0. CI continues to assign monotonically increasing version codes; local builds use the configured default. The project uses Kotlin, Jetpack Compose, Room, and Android WebView; it is configured for Android SDK 36, JDK 17, NDK 28.2.13676358, and CMake 3.22.1. There is no Gradle wrapper in the repository, so use Android Studio's configured Gradle installation or an installed Gradle 9.1.0.

@@ -96,7 +96,8 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
     var dragOffset by remember { mutableFloatStateOf(0f) }
     var swipeCommitted by remember { mutableStateOf(false) }
     var turnStartFraction by remember { mutableFloatStateOf(0f) }
-    ReaderImmersiveMode(dark && !eInkMode)
+    val controls = remember { ReaderControls(preferences) }
+    ReaderImmersiveMode(dark && !eInkMode, controls.fullscreen)
     val palette = if (eInkMode) eInkPalette else readerPalettes[if (dark) 1 else 0]
     var barsVisible by rememberSaveable { mutableStateOf(false) }
     var singleTap by remember { mutableStateOf(preferences.getBoolean("singleTapBars", false)) }
@@ -131,6 +132,10 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
         turningDirection = if (target >= current.index) 1 else -1
         if (continuous) scope.launch { scrollState.scrollToItem(target) }
         position = target.toFloat() / (current.count - 1).coerceAtLeast(1)
+    }
+    ReaderWindow(controls, currentReady && !settingsVisible && !thumbnailsVisible && !notesVisible) { direction ->
+        val index = if (continuous) scrollState.firstVisibleItemIndex else page?.index ?: return@ReaderWindow
+        goTo(index + direction)
     }
     fun toggleBookmark() {
         val index = if (continuous) scrollState.firstVisibleItemIndex else page?.index ?: return
@@ -451,9 +456,12 @@ internal fun ImagePageReaderScreen(book: BookEntity, onBack: () -> Unit, onProgr
             }
         }
     }
+    if (settingsVisible) DisposableEffect(controls) { onDispose { controls.save() } }
     if (settingsVisible) AlertDialog(onDismissRequest = { settingsVisible = false }, title = { Text("Reader settings") },
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                VolumeOptions(controls)
+                ScreenOptions(controls, textReader = false)
                 if (!continuous) {
                 Text("Page fit", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

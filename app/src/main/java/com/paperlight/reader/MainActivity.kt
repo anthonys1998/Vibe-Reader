@@ -12,6 +12,11 @@ import com.paperlight.reader.ui.PaperlightApp
 import com.paperlight.reader.ui.theme.PaperlightTheme
 
 class MainActivity : ComponentActivity() {
+    internal var readerKey: ((android.view.KeyEvent) -> Boolean)? = null
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        readerKey?.invoke(event) == true || super.dispatchKeyEvent(event)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
